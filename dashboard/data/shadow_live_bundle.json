@@ -59917,7 +59917,7 @@
         "previous_equal_weight": 0.0625,
         "new_equal_weight": 0.0588235294,
         "research_source_commit": "9d18a8651fb2c6d4b919d72c836cf2d7ee99c7a8",
-        "integration_commit": "PENDING_CURRENT_INTEGRATION_COMMIT",
+        "integration_commit": "6832fbe5854d5c0b6b3a47a04855f54858983db7",
         "approval_reason": "WQ_ALPHA_018 added prospectively after passing the strict research challenge gate.",
         "research_status": "RESEARCH ONLY",
         "validation_status": "PROVISIONAL",

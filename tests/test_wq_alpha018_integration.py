@@ -64,6 +64,7 @@ def test_committed_membership_log_and_pending_target_contract():
     assert row["new_active_count"] == 17
     assert np.isclose(row["new_equal_weight"], 1 / 17)
     assert row["live_allocation_approved"] in (False, np.bool_(False))
+    assert row["integration_commit"] == "6832fbe5854d5c0b6b3a47a04855f54858983db7"
     assert not pending.empty
     assert pending["data_status"].eq("PENDING_EXECUTION").all()
     assert pending["signal_date"].eq("2026-06-12").all()
