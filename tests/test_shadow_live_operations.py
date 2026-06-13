@@ -7,7 +7,10 @@ from src.strategies.frozen_active_signals import ACTIVE_IDS
 from src.strategies.shadow_live_operations import (
     ACTIVE_COUNT,
     EQUAL_WEIGHT,
+    LEGACY_ACTIVE_COUNT,
+    LEGACY_EQUAL_WEIGHT,
     RAW_FORWARD_LABEL,
+    _effective_previous_weight,
     _trade_legs,
     update_raw_ohlcv,
 )
@@ -15,8 +18,10 @@ from src.strategies.shadow_live_operations import (
 
 def test_frozen_active_contract_and_no_accepted_return_fallback():
     source = Path("src/strategies/shadow_live_operations.py").read_text(encoding="utf-8")
-    assert len(ACTIVE_IDS) == ACTIVE_COUNT == 16
-    assert EQUAL_WEIGHT == 1 / 16
+    assert len(ACTIVE_IDS) == ACTIVE_COUNT == 17
+    assert EQUAL_WEIGHT == 1 / 17
+    assert LEGACY_ACTIVE_COUNT == 16
+    assert LEGACY_EQUAL_WEIGHT == 1 / 16
     assert '"accepted_series_pnl_fallback": False' in source
     assert RAW_FORWARD_LABEL == "FORWARD_RAW_SHADOW_LIVE"
 
@@ -28,6 +33,9 @@ def test_trade_generation_actions():
     assert _trade_legs(-0.2, 0.0) == [("COVER", 0.2)]
     assert _trade_legs(-0.2, 0.2) == [("COVER", 0.2), ("BUY", 0.2)]
     assert _trade_legs(0.2, 0.2) == []
+    resized = _effective_previous_weight(0.10, 62_500, 1_000_000 / 17)
+    assert resized > 0.10
+    assert _trade_legs(resized, 0.10)[0][0] == "SELL"
 
 
 def test_incremental_raw_ohlcv_update(monkeypatch, tmp_path):
@@ -62,8 +70,8 @@ def test_generated_raw_outputs_reconcile():
     trades = pd.read_csv(output / "trade_log.csv")
     assert manifest["runner_mode"] == "RAW DATA SIGNAL RUNNER"
     assert manifest["accepted_series_pnl_fallback"] is False
-    assert manifest["signal_functions_invoked"] == 16
-    assert manifest["successful_strategy_count"] == 16
+    assert manifest["signal_functions_invoked"] == 17
+    assert manifest["successful_strategy_count"] == 17
     assert manifest["failed_strategy_count"] == 0
     assert not targets.empty and not post.empty and not trades.empty
     assert {"simulated_notional", "simulated_quantity", "simulated_execution_price", "realized_pnl", "unrealized_pnl"} <= set(post)
@@ -89,3 +97,5 @@ def test_segment_continuity_and_exit_only_contract():
     assert diagnosis["strategy_id"].nunique() == 6
     assert diagnosis["ticker"].nunique() == 72
     assert manifest["reconciliation"]["exit_only_securities_never_increased"] is True
+    assert manifest["reconciliation"]["prior_n16_records_preserved"] is True
+    assert manifest["reconciliation"]["effective_n17_weights_equal_1_17"] is True

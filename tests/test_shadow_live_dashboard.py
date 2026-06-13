@@ -14,7 +14,7 @@ def test_shadow_bundle_dashboard_contract():
     assert len(shadow["strategy_summary"]) == 16
     assert shadow["runner_mode"] == "RAW DATA SIGNAL RUNNER"
     assert shadow["accepted_series_historical_reference_only"] is True
-    assert shadow["configured_strategy_count"] == shadow["successful_strategy_count"] == 16
+    assert shadow["configured_strategy_count"] == shadow["successful_strategy_count"] == 17
     assert shadow["partial_strategy_count"] == shadow["unavailable_strategy_count"] == 0
     assert shadow["entry_eligibility_universe_size"] == 229
     assert shadow["operational_pricing_universe_size"] == 301
@@ -22,7 +22,11 @@ def test_shadow_bundle_dashboard_contract():
     assert shadow["correlation"]["status"] == "NOT ENOUGH LIVE HISTORY"
     assert shadow["correlation"]["observations"] < 20
     assert shadow["correlation"]["minimum_observations"] == 20
-    assert shadow["reconciliation"]["active_sleeves_equal_1_16"] is True
+    assert shadow["previous_active_count"] == 16
+    assert shadow["current_active_count"] == 17
+    assert shadow["membership_effective_date"] == "2026-06-15"
+    assert shadow["strategy_details"]["WQ_ALPHA_018"]["research_metrics"]["net_sharpe"] > 0.52
+    assert shadow["reconciliation"]["date_effective_sleeve_weights"] is True
     assert shadow["reconciliation"]["trade_costs_equal_strategy_ledger_costs"] is True
 
 

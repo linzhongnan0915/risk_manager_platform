@@ -1,0 +1,2 @@
+effective_date,strategy_added,previous_active_count,new_active_count,previous_equal_weight,new_equal_weight,research_source_commit,integration_commit,approval_reason,research_status,validation_status,live_allocation_approved
+2026-06-15,WQ_ALPHA_018,16,17,0.0625,0.0588235294117647,9d18a8651fb2c6d4b919d72c836cf2d7ee99c7a8,PENDING_CURRENT_INTEGRATION_COMMIT,WQ_ALPHA_018 added prospectively after passing the strict research challenge gate.,RESEARCH ONLY,PROVISIONAL,False

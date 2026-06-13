@@ -415,7 +415,8 @@ function renderShadowOperationalPanels(artifact) {
     const rawStatus = shadow.runner_mode === "RAW DATA SIGNAL RUNNER"
       ? `<p><strong>RAW DATA SIGNAL RUNNER</strong><br>Configured ${shadow.configured_strategy_count || 16} | success ${shadow.successful_strategy_count || 0} | partial ${shadow.partial_strategy_count || 0} | unavailable ${shadow.unavailable_strategy_count || 0} | latest target ${escapeHtml(shadow.latest_valid_target_position_date || "n/a")} | latest execution ${escapeHtml(shadow.latest_simulated_execution_date || "pending")} | Trade Log rows ${shadow.trade_log_row_count || 0}</p>
         <p><strong>Universes:</strong> entry eligibility ${shadow.entry_eligibility_universe_size || 0} | operational pricing ${shadow.operational_pricing_universe_size || 0} | latest raw data ${escapeHtml(shadow.latest_raw_data_timestamp || "n/a")}</p>
-        <p><strong>Segments:</strong> ${escapeHtml(segments.retrospective?.label || "RETROSPECTIVE_PAPER_BACKFILL")} ${escapeHtml(segments.retrospective?.start || "n/a")} to ${escapeHtml(segments.retrospective?.end || "n/a")} | ${escapeHtml(segments.forward_raw?.label || "FORWARD_RAW_SHADOW_LIVE")} ${escapeHtml(segments.forward_raw?.start || "pending")} to ${escapeHtml(segments.forward_raw?.end || "pending")} | transition NAV ${money(segments.transition_nav)}</p>`
+        <p><strong>Segments:</strong> ${escapeHtml(segments.retrospective?.label || "RETROSPECTIVE_PAPER_BACKFILL")} ${escapeHtml(segments.retrospective?.start || "n/a")} to ${escapeHtml(segments.retrospective?.end || "n/a")} | ${escapeHtml(segments.forward_raw?.label || "FORWARD_RAW_SHADOW_LIVE")} ${escapeHtml(segments.forward_raw?.start || "pending")} to ${escapeHtml(segments.forward_raw?.end || "pending")} | transition NAV ${money(segments.transition_nav)}</p>
+        <p><strong>Membership timeline:</strong> completed history N=${shadow.previous_active_count || 16} at ${pct(shadow.previous_equal_weight, 2)} | WQ_ALPHA_018 effective ${escapeHtml(shadow.membership_effective_date || "pending")} | approved forward N=${shadow.current_active_count || 17} at ${pct(shadow.current_equal_weight, 2)}</p>`
       : "<p><strong>RETROSPECTIVE_PAPER_BACKFILL</strong> | accepted-series historical reference only.</p>";
     const portfolioSummary = latest
       ? `<p><strong>Portfolio:</strong> continuous NAV ${money(latest.ending_nav)} | gross P&amp;L ${money(cumulativeGross)} | transaction costs ${money(cumulativeCost)} | net P&amp;L ${money(latest.cumulative_pnl)} | cost/gross ${costPctGross == null ? "n/a" : pct(costPctGross, 2)}<br><strong>Allocation:</strong> ACTIVE ${latest.active_count} | equal sleeve ${pct(latest.equal_strategy_weight, 2)} | gross/net exposure ${num(latest.gross_exposure, 2)} / ${num(latest.net_exposure, 2)}</p>`
@@ -462,8 +463,13 @@ function renderResearchLabShadowDetail(strategyId) {
     return;
   }
   const summary = (shadow.strategy_summary || []).find((row) => row.strategy_id === strategyId);
+  const details = shadow.strategy_details?.[strategyId];
   if (!summary) {
-    detail.innerHTML = "<p>No shadow-live sleeve exists for this non-ACTIVE research strategy.</p>";
+    detail.innerHTML = details
+      ? `<p><strong>${escapeHtml(details.name)}</strong> | ACTIVE effective ${escapeHtml(details.membership_effective_date)} | RESEARCH ONLY | PROVISIONAL | NO LIVE FILL.</p>
+        <p><strong>Formula:</strong> ${escapeHtml(details.formula)}<br><strong>Rationale:</strong> ${escapeHtml(details.rationale)}<br><strong>Limitations:</strong> ${escapeHtml(details.limitations)}</p>
+        <p>Historical research: net Sharpe ${num(details.research_metrics?.net_sharpe, 3)} | net return ${pct(details.research_metrics?.net_cumulative_return, 2)} | OOS return ${pct(details.research_metrics?.preliminary_oos_net_return, 2)}. Shadow-live execution remains pending until the effective-date open is available.</p>`
+      : "<p>No shadow-live sleeve exists for this non-ACTIVE research strategy.</p>";
     return;
   }
   const holdings = (shadow.holdings || []).filter((row) => row.strategy_id === strategyId);

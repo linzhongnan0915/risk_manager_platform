@@ -1,4 +1,4 @@
-"""Frozen dispatch for the 16 accepted ACTIVE strategy signal functions."""
+"""Frozen dispatch for accepted ACTIVE strategy signal functions."""
 
 from __future__ import annotations
 
@@ -14,15 +14,10 @@ from src.strategies.fundamental_research import build_candidate_scores, build_ra
 from src.strategies.ohlcv_alpha_expansion import individual_scores
 from src.strategies.platform_registry import C3A2_SPECS
 from src.strategies.strategy_factory import StrategyContext, StrategySpec
+from src.strategies.shadow_live_membership import CURRENT_ACTIVE_IDS
+from src.strategies.wq_alpha018 import WQ_ALPHA_018_SPEC, wq_alpha_018_score
 
-ACTIVE_IDS = (
-    "C3A1_002", "C3A1_003", "C3A1_013", "C3A2_008", "C3A1_001", "C3A1_015",
-    "FUNDAMENTAL_MOMENTUM", "EARNINGS_QUALITY", "MARGIN_IMPROVEMENT",
-    "OVERNIGHT_INTRADAY_ENSEMBLE", "FILING_SHOCK_CONTINUATION",
-    "FUNDAMENTAL_SHOCK_RECOVERY", "CASH_FLOW_GROWTH_QUALITY",
-    "OVERNIGHT_GAP_REVERSAL_REDUCED_TURNOVER", "LIQUIDITY_ADJUSTED_MOMENTUM",
-    "POST_FILING_CASH_FLOW_SURPRISE",
-)
+ACTIVE_IDS = CURRENT_ACTIVE_IDS
 
 
 def frozen_active_scores(
@@ -59,7 +54,9 @@ def frozen_active_scores(
         "OVERNIGHT_GAP_REVERSAL_REDUCED_TURNOVER": expanded["OVERNIGHT_GAP_REVERSAL_REDUCED_TURNOVER"],
         "LIQUIDITY_ADJUSTED_MOMENTUM": individual_scores(context)["LIQUIDITY_ADJUSTED_MOMENTUM"],
         "POST_FILING_CASH_FLOW_SURPRISE": event["POST_FILING_CASH_FLOW_SURPRISE"],
+        "WQ_ALPHA_018": wq_alpha_018_score(context),
     })
+    specs["WQ_ALPHA_018"] = WQ_ALPHA_018_SPEC
     for strategy_id in ACTIVE_IDS:
         if strategy_id not in specs:
             specs[strategy_id] = StrategySpec(

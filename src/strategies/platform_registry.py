@@ -235,6 +235,16 @@ EVENT_PANEL_SELECTION_STATUS: dict[str, dict[str, str]] = {
     "PROFITABILITY_TURNAROUND_MATCHED_CONTROL": {"status": "ARCHIVED", "reason": "Negative full-period/OOS evidence, inadequate event coverage, and concentration risk; CAUSAL_INSPIRED_NOT_CAUSAL_PROOF."},
 }
 
+WORLDQUANT_ALPHA_SELECTION_STATUS: dict[str, dict[str, str]] = {
+    "WQ_ALPHA_018": {
+        "status": "ACTIVE",
+        "reason": (
+            "Passed the locked strict challenge gate with positive net/OOS, "
+            "2x-cost, delayed-execution, low-correlation, and marginal-Sharpe evidence."
+        ),
+    },
+}
+
 C3A2_SPECS: tuple[StrategySpec, ...] = (
     StrategySpec("C3A2_001", "c3a2_001_short_term_reversal_5d_v1", "Short-Term Reversal 5D",
                  "Fade 5-day moves; long recent losers and short recent winners.", short_term_reversal_5d, 20),

@@ -15,13 +15,30 @@ import pandas as pd
 
 from src.strategies.expanded_selection_research import load_expanded_facts
 from src.strategies.frozen_active_signals import ACTIVE_IDS, frozen_active_scores
+from src.strategies.shadow_live_membership import (
+    CURRENT_ACTIVE_IDS,
+    LEGACY_ACTIVE_IDS,
+    MEMBERSHIP_LOG,
+    WQ_ALPHA_018_EFFECTIVE_DATE,
+    active_ids_for,
+    equal_weight_for,
+)
 from src.strategies.strategy_factory import common_eligibility, load_context, rank_and_weight
+from src.strategies.wq_alpha018 import (
+    FORMULA as WQ_ALPHA_018_FORMULA,
+    LIMITATIONS as WQ_ALPHA_018_LIMITATIONS,
+    RATIONALE as WQ_ALPHA_018_RATIONALE,
+    RESEARCH_METRICS as WQ_ALPHA_018_RESEARCH_METRICS,
+    RESEARCH_SOURCE_COMMIT,
+)
 from src.strategies.worldquant.market_data import download_ohlcv, map_ticker_to_provider
 
 START_DATE = "2026-06-04"
 INITIAL_CAPITAL = 1_000_000.0
-ACTIVE_COUNT = 16
+ACTIVE_COUNT = len(CURRENT_ACTIVE_IDS)
 EQUAL_WEIGHT = 1 / ACTIVE_COUNT
+LEGACY_ACTIVE_COUNT = len(LEGACY_ACTIVE_IDS)
+LEGACY_EQUAL_WEIGHT = 1 / LEGACY_ACTIVE_COUNT
 OUTPUT_ROOT = Path("output/shadow_live")
 SHADOW_BUNDLE = Path("dashboard/data/shadow_live_bundle.json")
 RAW_CACHE = OUTPUT_ROOT / "raw_cache/ohlcv.csv"
@@ -47,6 +64,33 @@ def _write_append_only(path: Path, frame: pd.DataFrame, keys: list[str]) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
     combined.to_csv(path, index=False)
     return len(frame)
+
+
+def _ensure_membership_log(root: Path) -> pd.DataFrame:
+    path = root / MEMBERSHIP_LOG
+    row = pd.DataFrame([{
+        "effective_date": WQ_ALPHA_018_EFFECTIVE_DATE,
+        "strategy_added": "WQ_ALPHA_018",
+        "previous_active_count": LEGACY_ACTIVE_COUNT,
+        "new_active_count": ACTIVE_COUNT,
+        "previous_equal_weight": LEGACY_EQUAL_WEIGHT,
+        "new_equal_weight": EQUAL_WEIGHT,
+        "research_source_commit": RESEARCH_SOURCE_COMMIT,
+        "integration_commit": "PENDING_CURRENT_INTEGRATION_COMMIT",
+        "approval_reason": "WQ_ALPHA_018 added prospectively after passing the strict research challenge gate.",
+        "research_status": "RESEARCH ONLY",
+        "validation_status": "PROVISIONAL",
+        "live_allocation_approved": False,
+    }])
+    _write_append_only(path, row, ["effective_date", "strategy_added"])
+    return _read_csv(path)
+
+
+def _expected_execution_date(dates: pd.DatetimeIndex, signal_date: pd.Timestamp) -> pd.Timestamp:
+    position = dates.get_loc(signal_date)
+    if position + 1 < len(dates):
+        return dates[position + 1]
+    return signal_date + pd.offsets.BDay(1)
 
 
 def _active_items(bundle: dict[str, Any]) -> list[dict[str, Any]]:
@@ -95,7 +139,7 @@ def run_accepted_series_backfill(project_root: str | Path, *, freeze_date: str |
     payload = json.loads((root / "dashboard/data/us_equity_research_bundle.json").read_text(encoding="utf-8"))
     catalog = payload["factory_strategy_research"]
     active = _active_items(catalog)
-    if len(active) != ACTIVE_COUNT or catalog["architecture"]["composite_equal_weight"] != EQUAL_WEIGHT:
+    if len(active) != LEGACY_ACTIVE_COUNT or catalog["architecture"]["composite_equal_weight"] != LEGACY_EQUAL_WEIGHT:
         raise ValueError("accepted ACTIVE=16 and equal weight=1/16 are required")
     shared_dates = payload["shared_dates"]
     series = {item["strategy_id"]: _series_map(item, shared_dates) for item in active}
@@ -108,7 +152,7 @@ def run_accepted_series_backfill(project_root: str | Path, *, freeze_date: str |
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
 
     strategy_rows, portfolio_rows = [], []
-    sleeve_nav = {item["strategy_id"]: INITIAL_CAPITAL * EQUAL_WEIGHT for item in active}
+    sleeve_nav = {item["strategy_id"]: INITIAL_CAPITAL * LEGACY_EQUAL_WEIGHT for item in active}
     sleeve_peak = sleeve_nav.copy()
     portfolio_nav = INITIAL_CAPITAL
     portfolio_peak = INITIAL_CAPITAL
@@ -134,10 +178,10 @@ def run_accepted_series_backfill(project_root: str | Path, *, freeze_date: str |
             shorts = holdings.get("current_short_holdings") or []
             strategy_rows.append({
                 "strategy_id": strategy_id, "strategy_name": backtest.get("name", strategy_id), "date": date,
-                "open_to_open_interval": f"{date}_OPEN_TO_NEXT_OPEN", "sleeve_weight": EQUAL_WEIGHT,
+                "open_to_open_interval": f"{date}_OPEN_TO_NEXT_OPEN", "sleeve_weight": LEGACY_EQUAL_WEIGHT,
                 "beginning_sleeve_nav": beginning, "ending_sleeve_nav": ending, "gross_return": gross_return,
                 "net_return": net_return, "daily_pnl": net_pnl, "cumulative_pnl": cumulative_strategy_pnl[strategy_id],
-                "cumulative_return": ending / (INITIAL_CAPITAL * EQUAL_WEIGHT) - 1, "current_drawdown": _drawdown(ending, sleeve_peak[strategy_id]),
+                "cumulative_return": ending / (INITIAL_CAPITAL * LEGACY_EQUAL_WEIGHT) - 1, "current_drawdown": _drawdown(ending, sleeve_peak[strategy_id]),
                 "turnover": cost / beginning / .0005 if beginning and cost else 0.0, "transaction_cost": cost,
                 "gross_exposure": sum(abs(float(row.get("weight", 0))) for row in longs + shorts),
                 "net_exposure": sum(float(row.get("weight", 0)) for row in longs + shorts),
@@ -160,7 +204,7 @@ def run_accepted_series_backfill(project_root: str | Path, *, freeze_date: str |
             "cumulative_pnl": cumulative_portfolio_pnl, "cumulative_return": portfolio_nav / INITIAL_CAPITAL - 1,
             "running_peak": portfolio_peak, "current_drawdown": _drawdown(portfolio_nav, portfolio_peak),
             "gross_exposure": 1.0, "net_exposure": 0.0, "long_exposure": .5, "short_exposure": -.5,
-            "cash": 0.0, "active_count": ACTIVE_COUNT, "equal_strategy_weight": EQUAL_WEIGHT,
+            "cash": 0.0, "active_count": LEGACY_ACTIVE_COUNT, "equal_strategy_weight": LEGACY_EQUAL_WEIGHT,
             "data_as_of": latest_measurable, "run_id": run_id, "data_quality_status": "COMPLETE",
             "record_label": label,
         })
@@ -182,7 +226,7 @@ def run_accepted_series_backfill(project_root: str | Path, *, freeze_date: str |
             holdings_rows.append({
                 "date": latest_measurable, "strategy_id": item["strategy_id"], "ticker": row["ticker"],
                 "side": "LONG" if weight > 0 else "SHORT", "target_weight": weight,
-                "portfolio_weight": weight * EQUAL_WEIGHT, "simulated_quantity": np.nan,
+                "portfolio_weight": weight * LEGACY_EQUAL_WEIGHT, "simulated_quantity": np.nan,
                 "simulated_notional": weight * nav, "entry_price": np.nan, "latest_price": np.nan,
                 "unrealized_pnl": np.nan, "realized_pnl": 0.0, "holding_days": np.nan,
                 "signal_source": catalog["source"], "run_id": run_id, "record_label": BACKFILL_LABEL,
@@ -202,7 +246,7 @@ def run_accepted_series_backfill(project_root: str | Path, *, freeze_date: str |
         "strategy_pnl_sums_to_portfolio_pnl": bool(np.allclose(strategy_pnl_by_date, portfolio_pnl_by_date)),
         "strategy_costs_sum_to_portfolio_costs": bool(np.isclose(strategy_cost, portfolio_cost)),
         "trade_log_costs_match_ledger_costs": bool(np.isclose(0.0, portfolio_cost)),
-        "active_sleeves_equal_1_16": bool((strategy_frame.sleeve_weight == EQUAL_WEIGHT).all()),
+        "active_sleeves_equal_1_16": bool((strategy_frame.sleeve_weight == LEGACY_EQUAL_WEIGHT).all()),
         "weights_sum_to_one": bool(np.isclose(latest_strategy.sleeve_weight.sum(), 1.0)),
         "no_non_active_strategy": set(strategy_frame.strategy_id) == set(series),
         "combined_portfolio_excluded": "COMBINED_PORTFOLIO_V1" not in set(strategy_frame.strategy_id),
@@ -229,7 +273,7 @@ def run_accepted_series_backfill(project_root: str | Path, *, freeze_date: str |
         "shadow_live": {"portfolio_ledger": _json_records(portfolio_frame), "strategy_summary": _json_records(latest_strategy), "holdings": _json_records(holdings_frame), "trades": [], "correlation": correlation, "alerts": alerts, "reconciliation": reconciliation, "pending_intervals": pending, "run_id": run_id, "last_successful_run": datetime.now(timezone.utc).isoformat()},
     }
     (root / SHADOW_BUNDLE).write_text(json.dumps(shadow_bundle, indent=2, allow_nan=False), encoding="utf-8")
-    manifest = {"run_timestamp": datetime.now(timezone.utc).isoformat(), "code_commit": commit, "strategy_version": catalog["source"], "universe_version": "COMMITTED_RESEARCH_BUNDLE", "data_as_of": latest_measurable, "active_count": ACTIVE_COUNT, "equal_weight": EQUAL_WEIGHT, "portfolio_rows_added": portfolio_added, "strategy_rows_added": strategy_added, "holdings_rows": len(holdings_frame), "trade_rows": 0, "pending_intervals": pending, "warnings": alerts, "reconciliation": reconciliation, "record_labels": [BACKFILL_LABEL, FORWARD_LABEL], "live_allocation_approved": False, "execution_enabled": False}
+    manifest = {"run_timestamp": datetime.now(timezone.utc).isoformat(), "code_commit": commit, "strategy_version": catalog["source"], "universe_version": "COMMITTED_RESEARCH_BUNDLE", "data_as_of": latest_measurable, "active_count": LEGACY_ACTIVE_COUNT, "equal_weight": LEGACY_EQUAL_WEIGHT, "portfolio_rows_added": portfolio_added, "strategy_rows_added": strategy_added, "holdings_rows": len(holdings_frame), "trade_rows": 0, "pending_intervals": pending, "warnings": alerts, "reconciliation": reconciliation, "record_labels": [BACKFILL_LABEL, FORWARD_LABEL], "live_allocation_approved": False, "execution_enabled": False}
     (output / "daily_run_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return manifest | {"latest_nav": float(portfolio_frame.ending_nav.iloc[-1]), "latest_cumulative_pnl": float(portfolio_frame.cumulative_pnl.iloc[-1])}
 
@@ -410,11 +454,17 @@ def _trade_legs(previous: float, target: float) -> list[tuple[str, float]]:
     return [("SELL" if target >= 0 else "SHORT", previous - target)]
 
 
+def _effective_previous_weight(old_weight: float, old_sleeve_nav: float, new_sleeve_nav: float) -> float:
+    """Express an existing notional as a weight of the new date-effective sleeve."""
+    return old_weight * old_sleeve_nav / new_sleeve_nav if new_sleeve_nav else 0.0
+
+
 def run_shadow_live(project_root: str | Path, *, freeze_date: str | None = None, raw_end_date: str | None = None) -> dict[str, Any]:
-    """Run the frozen 16 from raw OHLCV/SEC inputs; accepted returns are never a P&L source."""
+    """Run date-effective frozen membership; accepted returns are never a P&L source."""
     root = Path(project_root)
     output = root / OUTPUT_ROOT
     output.mkdir(parents=True, exist_ok=True)
+    membership_log = _ensure_membership_log(root)
     manifest_path = output / "daily_run_manifest.json"
     prior_manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
     raw_ohlcv, ohlcv_failures, ohlcv_audit = update_raw_ohlcv(root, end_date=raw_end_date)
@@ -446,23 +496,31 @@ def run_shadow_live(project_root: str | Path, *, freeze_date: str | None = None,
     target_rows, pre_rows, post_rows, trade_rows, strategy_rows, portfolio_rows = [], [], [], [], [], []
     prior_by_strategy = {
         strategy_id: _latest_weights(post_existing if not post_existing.empty else accepted_holdings, strategy_id)
-        for strategy_id in ACTIVE_IDS
+        for strategy_id in CURRENT_ACTIVE_IDS
     }
     latest_nav = float(existing_portfolio.iloc[-1]["ending_nav"]) if not existing_portfolio.empty else INITIAL_CAPITAL
     sleeve_nav = {
         strategy_id: float(existing_strategy.loc[existing_strategy["strategy_id"].eq(strategy_id)].iloc[-1]["ending_sleeve_nav"])
-        if not existing_strategy.loc[existing_strategy["strategy_id"].eq(strategy_id)].empty else INITIAL_CAPITAL * EQUAL_WEIGHT
-        for strategy_id in ACTIVE_IDS
+        if not existing_strategy.loc[existing_strategy["strategy_id"].eq(strategy_id)].empty else 0.0
+        for strategy_id in CURRENT_ACTIVE_IDS
     }
     completed_dates, pending_dates = [], []
     for signal_date in signal_dates:
         position = dates.get_loc(signal_date)
         execution_date = dates[position + 1] if position + 1 < len(dates) else None
         return_end_date = dates[position + 2] if position + 2 < len(dates) else None
+        membership_execution_date = _expected_execution_date(dates, signal_date)
+        active_ids = active_ids_for(membership_execution_date)
+        active_count = len(active_ids)
+        equal_weight = 1.0 / active_count
         if execution_date is None or return_end_date is None:
             pending_dates.append(signal_date.date().isoformat())
         daily_strategy_rows, daily_gross_pnl, daily_cost = [], 0.0, 0.0
-        for strategy_id in ACTIVE_IDS:
+        membership_rebalance = execution_date is not None and execution_date.date().isoformat() == WQ_ALPHA_018_EFFECTIVE_DATE
+        prior_sleeve_nav = sleeve_nav.copy()
+        if membership_rebalance:
+            sleeve_nav = {strategy_id: latest_nav * equal_weight for strategy_id in active_ids}
+        for strategy_id in active_ids:
             if strategy_id not in targets:
                 continue
             target = targets[strategy_id].loc[signal_date].dropna()
@@ -488,23 +546,26 @@ def run_shadow_live(project_root: str | Path, *, freeze_date: str | None = None,
             executed_target = target.copy()
             for ticker in all_tickers:
                 old, new = float(previous.get(ticker, 0.0)), float(target.get(ticker, 0.0))
-                if np.isclose(old, new):
+                beginning = sleeve_nav[strategy_id]
+                old_nav = prior_sleeve_nav.get(strategy_id, 0.0) if membership_rebalance else beginning
+                trade_previous = _effective_previous_weight(old, old_nav, beginning)
+                if np.isclose(trade_previous, new):
                     continue
                 if ticker not in pricing_context.panels["open"].columns:
                     strategy_failures[strategy_id] = f"UNPRICED_HOLDING missing operational price: {ticker}"
-                    executed_target.loc[ticker] = old
+                    executed_target.loc[ticker] = trade_previous
                     continue
                 price = pricing_context.panels["open"].loc[execution_date, ticker]
                 if pd.isna(price) or price <= 0:
                     strategy_failures[strategy_id] = f"DATA_UNAVAILABLE execution open {ticker} {execution_date.date().isoformat()}"
-                    executed_target.loc[ticker] = old
+                    executed_target.loc[ticker] = trade_previous
                     continue
-                for action, contribution in _trade_legs(old, new):
-                    notional = contribution * sleeve_nav[strategy_id]
+                for action, contribution in _trade_legs(trade_previous, new):
+                    notional = contribution * beginning
                     amount = notional * 0.0005
                     cost += amount
                     trade_id = hashlib.sha256(f"{strategy_id}|{signal_date}|{execution_date}|{ticker}|{action}|{new}".encode()).hexdigest()[:20]
-                    trade_rows.append({"trade_id": trade_id, "signal_date": signal_date.date().isoformat(), "execution_date": execution_date.date().isoformat(), "strategy_id": strategy_id, "ticker": ticker, "action": action, "previous_weight": old, "target_weight": new, "delta_weight": new-old, "simulated_quantity": notional / price, "simulated_execution_price": price, "simulated_notional": notional, "turnover_contribution": contribution, "transaction_cost_bps": 5.0, "transaction_cost_amount": amount, "execution_convention": "NEXT_OPEN_TO_OPEN", "trade_reason": "FROZEN_RAW_SIGNAL_TARGET_CHANGE", "record_status": "SIMULATED", "fill_status": "NO LIVE FILL", "live_allocation_approved": False, "run_id": run_id})
+                    trade_rows.append({"trade_id": trade_id, "signal_date": signal_date.date().isoformat(), "execution_date": execution_date.date().isoformat(), "strategy_id": strategy_id, "ticker": ticker, "action": action, "previous_weight": trade_previous, "target_weight": new, "delta_weight": new-trade_previous, "simulated_quantity": notional / price, "simulated_execution_price": price, "simulated_notional": notional, "turnover_contribution": contribution, "transaction_cost_bps": 5.0, "transaction_cost_amount": amount, "execution_convention": "NEXT_OPEN_TO_OPEN", "trade_reason": "PROSPECTIVE_MEMBERSHIP_REBALANCE_AND_RAW_SIGNAL" if membership_rebalance else "FROZEN_RAW_SIGNAL_TARGET_CHANGE", "record_status": "SIMULATED", "fill_status": "NO LIVE FILL", "live_allocation_approved": False, "run_id": run_id})
             executed_target = executed_target.loc[executed_target.ne(0)]
             prior_by_strategy[strategy_id] = executed_target
             for ticker in executed_target.index:
@@ -523,12 +584,12 @@ def run_shadow_live(project_root: str | Path, *, freeze_date: str | None = None,
             sleeve_nav[strategy_id] += net_pnl
             daily_gross_pnl += gross_pnl
             daily_cost += cost
-            daily_strategy_rows.append({"strategy_id": strategy_id, "strategy_name": strategy_id.replace("_", " ").title(), "date": execution_date.date().isoformat(), "signal_date": signal_date.date().isoformat(), "return_end_date": return_end_date.date().isoformat(), "open_to_open_interval": f"{execution_date.date().isoformat()}_OPEN_TO_{return_end_date.date().isoformat()}_OPEN", "sleeve_weight": EQUAL_WEIGHT, "beginning_sleeve_nav": beginning, "ending_sleeve_nav": sleeve_nav[strategy_id], "gross_return": gross_return, "net_return": net_pnl / beginning, "daily_pnl": net_pnl, "cumulative_pnl": sleeve_nav[strategy_id] - INITIAL_CAPITAL * EQUAL_WEIGHT, "cumulative_return": sleeve_nav[strategy_id] / (INITIAL_CAPITAL * EQUAL_WEIGHT) - 1, "current_drawdown": np.nan, "turnover": cost / beginning / .0005 if beginning else 0, "transaction_cost": cost, "gross_exposure": float(executed_target.abs().sum()), "net_exposure": float(executed_target.sum()), "long_count": int(executed_target.gt(0).sum()), "short_count": int(executed_target.lt(0).sum()), "latest_signal_date": signal_date.date().isoformat(), "last_rebalance_date": signal_date.date().isoformat() if cost else None, "data_status": "COMPLETE", "validation_status": "PROVISIONAL", "live_allocation_approved": False, "execution_enabled": False, "record_label": RAW_FORWARD_LABEL, "run_id": run_id})
+            daily_strategy_rows.append({"strategy_id": strategy_id, "strategy_name": strategy_id.replace("_", " ").title(), "date": execution_date.date().isoformat(), "signal_date": signal_date.date().isoformat(), "return_end_date": return_end_date.date().isoformat(), "open_to_open_interval": f"{execution_date.date().isoformat()}_OPEN_TO_{return_end_date.date().isoformat()}_OPEN", "sleeve_weight": equal_weight, "beginning_sleeve_nav": beginning, "ending_sleeve_nav": sleeve_nav[strategy_id], "gross_return": gross_return, "net_return": net_pnl / beginning, "daily_pnl": net_pnl, "cumulative_pnl": sleeve_nav[strategy_id] - INITIAL_CAPITAL * equal_weight, "cumulative_return": sleeve_nav[strategy_id] / (INITIAL_CAPITAL * equal_weight) - 1, "current_drawdown": np.nan, "turnover": cost / beginning / .0005 if beginning else 0, "transaction_cost": cost, "gross_exposure": float(executed_target.abs().sum()), "net_exposure": float(executed_target.sum()), "long_count": int(executed_target.gt(0).sum()), "short_count": int(executed_target.lt(0).sum()), "latest_signal_date": signal_date.date().isoformat(), "last_rebalance_date": signal_date.date().isoformat() if cost else None, "data_status": "COMPLETE", "validation_status": "PROVISIONAL", "live_allocation_approved": False, "execution_enabled": False, "record_label": RAW_FORWARD_LABEL, "run_id": run_id})
         if daily_strategy_rows:
             beginning_nav = latest_nav
             net_pnl = daily_gross_pnl - daily_cost
             latest_nav += net_pnl
-            portfolio_rows.append({"date": execution_date.date().isoformat(), "signal_date": signal_date.date().isoformat(), "return_end_date": return_end_date.date().isoformat(), "open_to_open_interval": f"{execution_date.date().isoformat()}_OPEN_TO_{return_end_date.date().isoformat()}_OPEN", "beginning_nav": beginning_nav, "gross_pnl": daily_gross_pnl, "transaction_cost": daily_cost, "net_pnl": net_pnl, "daily_return": net_pnl / beginning_nav, "ending_nav": latest_nav, "cumulative_pnl": latest_nav - INITIAL_CAPITAL, "cumulative_return": latest_nav / INITIAL_CAPITAL - 1, "running_peak": np.nan, "current_drawdown": np.nan, "gross_exposure": 1.0, "net_exposure": 0.0, "long_exposure": .5, "short_exposure": -.5, "cash": 0.0, "active_count": ACTIVE_COUNT, "equal_strategy_weight": EQUAL_WEIGHT, "data_as_of": ohlcv_audit["latest_raw_ohlcv_date"], "run_id": run_id, "data_quality_status": "COMPLETE", "record_label": RAW_FORWARD_LABEL})
+            portfolio_rows.append({"date": execution_date.date().isoformat(), "signal_date": signal_date.date().isoformat(), "return_end_date": return_end_date.date().isoformat(), "open_to_open_interval": f"{execution_date.date().isoformat()}_OPEN_TO_{return_end_date.date().isoformat()}_OPEN", "beginning_nav": beginning_nav, "gross_pnl": daily_gross_pnl, "transaction_cost": daily_cost, "net_pnl": net_pnl, "daily_return": net_pnl / beginning_nav, "ending_nav": latest_nav, "cumulative_pnl": latest_nav - INITIAL_CAPITAL, "cumulative_return": latest_nav / INITIAL_CAPITAL - 1, "running_peak": np.nan, "current_drawdown": np.nan, "gross_exposure": 1.0, "net_exposure": 0.0, "long_exposure": .5, "short_exposure": -.5, "cash": 0.0, "active_count": active_count, "equal_strategy_weight": equal_weight, "data_as_of": ohlcv_audit["latest_raw_ohlcv_date"], "run_id": run_id, "data_quality_status": "COMPLETE", "record_label": RAW_FORWARD_LABEL})
             strategy_rows.extend(daily_strategy_rows)
             completed_dates.append(execution_date.date().isoformat())
 
@@ -548,6 +609,11 @@ def run_shadow_live(project_root: str | Path, *, freeze_date: str | None = None,
     if not ohlcv_failures.empty and "ticker" in ohlcv_failures:
         alerts += [{"severity": "WARNING", "code": "OHLCV_INCREMENTAL_WARNING", "detail": str(row)} for row in ohlcv_failures.loc[ohlcv_failures["ticker"].isin(ohlcv_audit["failed_tickers"])].to_dict("records")[:20]]
     alerts += [{"severity": "WARNING", "code": "SEC_UPDATE_FAILURE", "detail": str(row)} for row in sec_failures.to_dict("records")[:20]]
+    if ohlcv_audit["latest_raw_ohlcv_date"] < WQ_ALPHA_018_EFFECTIVE_DATE:
+        alerts.append({
+            "severity": "INFO", "code": "MEMBERSHIP_EFFECTIVE_DATE_PENDING_EXECUTION",
+            "detail": f"WQ_ALPHA_018 becomes ACTIVE on {WQ_ALPHA_018_EFFECTIVE_DATE}; no future open or fill is fabricated.",
+        })
     strategy_all = _read_csv(output / "strategy_daily_ledger.csv")
     portfolio_all = _read_csv(output / "portfolio_daily_ledger.csv")
     forward_strategy = strategy_all.loc[strategy_all["record_label"].eq(RAW_FORWARD_LABEL)] if not strategy_all.empty else strategy_all
@@ -575,8 +641,16 @@ def run_shadow_live(project_root: str | Path, *, freeze_date: str | None = None,
         "trade_log_reconstructs_post_trade_holdings": all(post_matches),
         "trade_costs_equal_strategy_ledger_costs": bool(np.isclose(trades_all.get("transaction_cost_amount", pd.Series(dtype=float)).sum(), forward_strategy.get("transaction_cost", pd.Series(dtype=float)).sum())),
         "strategy_pnl_sums_to_portfolio_pnl": bool(np.allclose(strategy_pnl, portfolio_pnl)) if len(strategy_pnl) == len(portfolio_pnl) else False,
-        "active_sleeves_equal_1_16": True,
-        "no_non_active_strategy": set(target_all.get("strategy_id", [])) <= set(ACTIVE_IDS),
+        "date_effective_sleeve_weights": bool(strategy_all.apply(
+            lambda row: np.isclose(float(row["sleeve_weight"]), equal_weight_for(row["date"])), axis=1
+        ).all()) if not strategy_all.empty else True,
+        "prior_n16_records_preserved": bool(portfolio_all.loc[
+            portfolio_all["date"].lt(WQ_ALPHA_018_EFFECTIVE_DATE), "active_count"
+        ].eq(LEGACY_ACTIVE_COUNT).all()),
+        "effective_n17_weights_equal_1_17": bool(strategy_all.loc[
+            strategy_all["date"].ge(WQ_ALPHA_018_EFFECTIVE_DATE), "sleeve_weight"
+        ].apply(lambda value: np.isclose(float(value), EQUAL_WEIGHT)).all()),
+        "no_non_active_strategy": set(target_all.get("strategy_id", [])) <= set(CURRENT_ACTIVE_IDS),
         "combined_portfolio_excluded": "COMBINED_PORTFOLIO_V1" not in set(target_all.get("strategy_id", [])),
         "unique_trade_ids": not trades_all.get("trade_id", pd.Series(dtype=str)).duplicated().any(),
         "unique_target_snapshots": not target_all.duplicated(["signal_date", "strategy_id", "ticker"]).any() if not target_all.empty else True,
@@ -595,11 +669,14 @@ def run_shadow_live(project_root: str | Path, *, freeze_date: str | None = None,
     reconciliation["no_overlapping_return_intervals"] = not portfolio_all["date"].duplicated().any()
     latest_sleeves = strategy_all.sort_values("date").groupby("strategy_id").tail(1)
     reconciliation["sleeve_navs_sum_to_portfolio_nav"] = bool(np.isclose(latest_sleeves["ending_sleeve_nav"].sum(), portfolio_all.iloc[-1]["ending_nav"]))
+    reconciliation["membership_log_append_only_unique"] = not membership_log.duplicated(["effective_date", "strategy_added"]).any()
+    reconciliation["no_composite_cost_double_count"] = reconciliation["trade_costs_equal_strategy_ledger_costs"]
     no_new_records = not any((target_added, pre_added, post_added, trade_added, strategy_added, portfolio_added))
     effective_failures = prior_manifest.get("failed_strategies", {}) if no_new_records and not strategy_failures else strategy_failures
     latest_execution = (
-        prior_manifest.get("latest_simulated_execution_date")
-        if no_new_records and not completed_dates else max(completed_dates) if completed_dates else None
+        max(completed_dates) if completed_dates else
+        prior_manifest.get("latest_simulated_execution_date") or
+        (forward_portfolio["date"].max() if not forward_portfolio.empty else None)
     )
     if no_new_records and not alerts:
         alerts = prior_manifest.get("alerts", [])
@@ -619,6 +696,9 @@ def run_shadow_live(project_root: str | Path, *, freeze_date: str | None = None,
         "portfolio_rows_added": portfolio_added, "alerts": alerts, "reconciliation": reconciliation,
         "active_count": ACTIVE_COUNT, "equal_weight": EQUAL_WEIGHT, "live_allocation_approved": False,
         "execution_enabled": False, "record_label": RAW_FORWARD_LABEL,
+        "membership_effective_date": WQ_ALPHA_018_EFFECTIVE_DATE,
+        "previous_active_count": LEGACY_ACTIVE_COUNT, "previous_equal_weight": LEGACY_EQUAL_WEIGHT,
+        "membership_log_rows": len(membership_log),
         "segments": {
             "retrospective": {"label": BACKFILL_LABEL, "start": retrospective["date"].min(), "end": retrospective["date"].max()},
             "forward_raw": {"label": RAW_FORWARD_LABEL, "first_signal_date": "2026-06-09", "start": forward_portfolio["date"].min() if not forward_portfolio.empty else None, "end": forward_portfolio["date"].max() if not forward_portfolio.empty else None},
@@ -636,6 +716,10 @@ def _write_raw_shadow_bundle(root: Path, manifest: dict[str, Any]) -> None:
     strategy = _read_csv(output / "strategy_daily_ledger.csv")
     holdings = _read_csv(output / POST_TRADE_HOLDINGS)
     trades = _read_csv(output / "trade_log.csv")
+    targets = _read_csv(output / TARGET_SNAPSHOTS)
+    membership_log = _read_csv(root / MEMBERSHIP_LOG)
+    validation_path = output / "wq_alpha_018_validation.json"
+    wq_validation = json.loads(validation_path.read_text(encoding="utf-8")) if validation_path.exists() else {}
     latest_strategy = strategy.sort_values("date").groupby("strategy_id").tail(1) if not strategy.empty else strategy
     shadow_bundle = {
         "data_mode": "RAW_DATA_SIGNAL_RUNNER", "refreshed_at": manifest["run_timestamp"],
@@ -653,6 +737,25 @@ def _write_raw_shadow_bundle(root: Path, manifest: dict[str, Any]) -> None:
             "partial_strategy_count": manifest["partial_strategy_count"],
             "unavailable_strategy_count": manifest["unavailable_strategy_count"],
             "segments": manifest["segments"],
+            "membership_effective_date": manifest["membership_effective_date"],
+            "previous_active_count": manifest["previous_active_count"],
+            "current_active_count": manifest["active_count"],
+            "previous_equal_weight": manifest["previous_equal_weight"],
+            "current_equal_weight": manifest["equal_weight"],
+            "membership_timeline": _json_records(membership_log),
+            "pending_targets": _json_records(targets.loc[targets["data_status"].eq("PENDING_EXECUTION")]) if not targets.empty else [],
+            "strategy_details": {
+                "WQ_ALPHA_018": {
+                    "name": "WQ Alpha 018", "formula": WQ_ALPHA_018_FORMULA,
+                    "rationale": WQ_ALPHA_018_RATIONALE, "limitations": WQ_ALPHA_018_LIMITATIONS,
+                    "research_metrics": WQ_ALPHA_018_RESEARCH_METRICS,
+                    "research_source_commit": RESEARCH_SOURCE_COMMIT,
+                    "membership_effective_date": WQ_ALPHA_018_EFFECTIVE_DATE,
+                    "research_status": "RESEARCH ONLY", "validation_status": "PROVISIONAL",
+                    "live_allocation_approved": False, "execution_enabled": False,
+                }
+            },
+            "wq_alpha_018_validation": wq_validation,
             "entry_eligibility_universe_size": manifest["raw_data"]["ohlcv"]["entry_eligibility_universe_size"],
             "operational_pricing_universe_size": manifest["raw_data"]["ohlcv"]["operational_pricing_universe_size"],
             "latest_raw_data_timestamp": manifest["raw_data"]["ohlcv"]["latest_raw_ohlcv_date"],

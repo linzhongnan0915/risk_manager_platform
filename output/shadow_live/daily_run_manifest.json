@@ -1,9 +1,9 @@
 {
   "runner_mode": "RAW DATA SIGNAL RUNNER",
   "accepted_series_pnl_fallback": false,
-  "run_timestamp": "2026-06-13T21:37:43.544493+00:00",
-  "run_id": "f802154620f88fa1",
-  "code_commit": "76c6fc2f6cf24901070fb562cc6abf6cf1d43510",
+  "run_timestamp": "2026-06-13T22:59:24.563800+00:00",
+  "run_id": "83be671b93e8d3e9",
+  "code_commit": "1f325b5704043975b91820663febb315a64d3d33",
   "raw_data": {
     "ohlcv": {
       "provider": "yfinance",
@@ -29,10 +29,10 @@
       "update_mode": "NORMALIZED_CACHE_CURRENT"
     }
   },
-  "signal_functions_invoked": 16,
-  "configured_strategy_count": 16,
-  "success_strategy_count": 16,
-  "successful_strategy_count": 16,
+  "signal_functions_invoked": 17,
+  "configured_strategy_count": 17,
+  "success_strategy_count": 17,
+  "successful_strategy_count": 17,
   "partial_strategy_count": 0,
   "unavailable_strategy_count": 0,
   "failed_strategy_count": 0,
@@ -49,13 +49,21 @@
   "trade_rows_added": 0,
   "strategy_rows_added": 0,
   "portfolio_rows_added": 0,
-  "alerts": [],
+  "alerts": [
+    {
+      "severity": "INFO",
+      "code": "MEMBERSHIP_EFFECTIVE_DATE_PENDING_EXECUTION",
+      "detail": "WQ_ALPHA_018 becomes ACTIVE on 2026-06-15; no future open or fill is fabricated."
+    }
+  ],
   "reconciliation": {
     "target_delta_matches_trade_log": true,
     "trade_log_reconstructs_post_trade_holdings": true,
     "trade_costs_equal_strategy_ledger_costs": true,
     "strategy_pnl_sums_to_portfolio_pnl": true,
-    "active_sleeves_equal_1_16": true,
+    "date_effective_sleeve_weights": true,
+    "prior_n16_records_preserved": true,
+    "effective_n17_weights_equal_1_17": true,
     "no_non_active_strategy": true,
     "combined_portfolio_excluded": true,
     "unique_trade_ids": true,
@@ -65,13 +73,19 @@
     "historical_holdings_reconstruction": "PARTIAL_LATEST_ACCEPTED_HOLDINGS_ONLY",
     "segment_boundary_nav_continuity": true,
     "no_overlapping_return_intervals": true,
-    "sleeve_navs_sum_to_portfolio_nav": true
+    "sleeve_navs_sum_to_portfolio_nav": true,
+    "membership_log_append_only_unique": true,
+    "no_composite_cost_double_count": true
   },
-  "active_count": 16,
-  "equal_weight": 0.0625,
+  "active_count": 17,
+  "equal_weight": 0.058823529411764705,
   "live_allocation_approved": false,
   "execution_enabled": false,
   "record_label": "FORWARD_RAW_SHADOW_LIVE",
+  "membership_effective_date": "2026-06-15",
+  "previous_active_count": 16,
+  "previous_equal_weight": 0.0625,
+  "membership_log_rows": 1,
   "segments": {
     "retrospective": {
       "label": "RETROSPECTIVE_PAPER_BACKFILL",
