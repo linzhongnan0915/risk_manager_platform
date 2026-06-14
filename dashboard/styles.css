@@ -2362,6 +2362,23 @@ li {
   .positive, .negative, .warning-text { color: #111 !important; }
 }
 
+.operational-page {
+  display: grid;
+  gap: 12px;
+}
+
+.operational-page canvas {
+  display: block;
+  width: 100%;
+  height: 280px;
+  max-height: 340px;
+  background: #09111c;
+}
+
+#combinedMembership p {
+  margin: 8px 0 0;
+}
+
 .topbar-metrics {
   align-items: center;
 }

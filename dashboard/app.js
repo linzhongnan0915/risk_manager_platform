@@ -1,37 +1,28 @@
 const tabs = [
   "Portfolio Command Center",
   "Strategy Monitor",
-  "Allocation & Rebalance",
-  "Risk Factors & Exposure",
+  "Daily Performance",
+  "Trade Log",
   "Correlation & Diversification",
-  "Market & Macro Monitor",
   "Backtesting & Research Lab",
-  "Strategy Library & Workflow",
-  "Daily Risk Report / Decision Log",
 ];
 
 const tabCompactLabels = [
   "Command Center",
   "Strategies",
-  "Allocation",
-  "Factors",
+  "Daily Performance",
+  "Trade Log",
   "Correlation",
-  "Market & Macro",
-  "Research Lab",
-  "Workflow",
-  "Daily Report",
+  "Strategy Detail",
 ];
 
 const NAV_SECTIONS = [
   { group: "Portfolio", tab: "Portfolio Command Center", label: "Command Center", icon: "portfolio" },
   { group: "Strategies", tab: "Strategy Monitor", label: "Strategies", icon: "line" },
-  { group: "Allocation", tab: "Allocation & Rebalance", label: "Allocation", icon: "target" },
-  { group: "Risk", tab: "Risk Factors & Exposure", label: "Proxy Loadings", icon: "risk" },
+  { group: "Portfolio", tab: "Daily Performance", label: "Daily Performance", icon: "activity" },
+  { group: "Operations", tab: "Trade Log", label: "Trade Log", icon: "target" },
   { group: "Risk", tab: "Correlation & Diversification", label: "Correlation", icon: "layers" },
-  { group: "Research", tab: "Backtesting & Research Lab", label: "Research Lab", icon: "shield" },
-  { group: "Workflow", tab: "Strategy Library & Workflow", label: "Workflow", icon: "layers" },
-  { group: "Reports", tab: "Daily Risk Report / Decision Log", label: "Daily Report", icon: "line" },
-  { group: "Data", tab: "Market & Macro Monitor", label: "Market & Macro", icon: "activity" },
+  { group: "Research", tab: "Backtesting & Research Lab", label: "Strategy Detail", icon: "shield" },
 ];
 
 const fallbackArtifact = {
@@ -1457,10 +1448,16 @@ function setActiveTab(tab) {
     renderDailyReport(activeArtifact);
   }
   if (tab === "Backtesting & Research Lab" && activeArtifact) {
-    void ensureResearchExtension(activeArtifact).then((updated) => {
-      activeArtifact = updated;
-      refreshResearchLabViews(updated);
-    });
+    const operationalDetail = document.getElementById("operationalStrategyDetail");
+    if (!operationalDetail) {
+      void ensureResearchExtension(activeArtifact).then((updated) => {
+        activeArtifact = updated;
+        refreshResearchLabViews(updated);
+      });
+    }
+  }
+  if (tab === "Daily Performance" && activeArtifact?.shadow_live) {
+    renderOperationalDailyPerformance(activeArtifact);
   }
   requestAnimationFrame(() => redrawAllCharts(activeArtifact));
 }
@@ -4390,47 +4387,236 @@ function installOperationalControls(artifact) {
   });
 }
 
+function operationalPanel(tab) {
+  return document.querySelector(`[data-tab-panel="${tab}"]`);
+}
+
+function buildOperationalProductionShell() {
+  document.querySelectorAll(".tab-panel").forEach((panel) => {
+    if (!tabs.includes(panel.dataset.tabPanel)) panel.remove();
+  });
+  document.getElementById("intradayRefreshStrip")?.remove();
+  document.getElementById("riskDrawer")?.remove();
+
+  operationalPanel("Portfolio Command Center").innerHTML = `
+    <section id="combinedPortfolio" class="operational-page">
+      <div id="operationalKpis"></div>
+      <article class="panel v2-panel"><div class="panel-title">Combined Portfolio · Date-Effective ACTIVE Membership</div><div id="combinedMembership"></div></article>
+      <section class="v2-grid command-v2-grid">
+        <article class="panel v2-panel panel-span-6"><div class="panel-title">Current Strategy Allocation</div><div id="combinedAllocation" class="allocation-bars compact-bars"></div></article>
+        <article class="panel v2-panel panel-span-3"><div class="panel-title">Top Contributors</div><table class="data-table dense" id="operationalContributors"></table></article>
+        <article class="panel v2-panel panel-span-3"><div class="panel-title">Bottom Detractors</div><table class="data-table dense" id="operationalDetractors"></table></article>
+        <article class="panel v2-panel panel-span-12"><div class="panel-title">Current Holdings Aggregated Across Underlying Strategies</div><div class="table-viewport"><div class="table-scroll"><table class="data-table dense sticky-head" id="combinedHoldings"></table></div></div></article>
+        <article class="panel v2-panel panel-span-12"><div class="panel-title">Membership-Change Log</div><table class="data-table dense" id="membershipLog"></table></article>
+      </section>
+    </section>`;
+
+  operationalPanel("Strategy Monitor").innerHTML = `
+    <section class="operational-page">
+      <article class="panel v2-panel"><div class="panel-title">Current Operational Strategy Registry</div>
+        <p class="status-muted">Executed ACTIVE sleeves plus prospectively approved membership. Select a row for operational detail.</p>
+        <div class="table-viewport"><div class="table-scroll"><table class="data-table dense sticky-head" id="operationalStrategies"></table></div></div>
+      </article>
+    </section>`;
+
+  operationalPanel("Daily Performance").innerHTML = `
+    <section class="operational-page">
+      <article class="panel v2-panel"><div class="panel-title">Combined Portfolio Daily Performance</div><canvas id="operationalNavCanvas" width="900" height="260"></canvas></article>
+      <article class="panel v2-panel"><div class="table-viewport"><div class="table-scroll"><table class="data-table dense sticky-head" id="dailyPortfolioLedger"></table></div></div></article>
+      <article class="panel v2-panel"><div class="panel-title">Latest Strategy Daily Performance</div><div class="table-viewport"><div class="table-scroll"><table class="data-table dense sticky-head" id="dailyStrategyLedger"></table></div></div></article>
+    </section>`;
+
+  operationalPanel("Trade Log").innerHTML = `
+    <section class="operational-page">
+      <article class="panel v2-panel"><div class="monitor-heading"><div class="panel-title">Simulated Trade Log · NO LIVE FILL · <span id="tradeLogCount"></span></div>
+        <div class="monitor-controls"><input id="tradeDateFrom" type="date"><input id="tradeDateTo" type="date"><input id="tradeStrategy" placeholder="Strategy"><input id="tradeTicker" placeholder="Ticker"><select id="tradeAction"><option value="">All actions</option><option>BUY</option><option>SELL</option><option>SHORT</option><option>COVER</option></select></div></div>
+        <div class="table-viewport"><div class="table-scroll"><table class="data-table dense sticky-head" id="operationalTradeLog"></table></div></div>
+      </article>
+    </section>`;
+
+  operationalPanel("Correlation & Diversification").innerHTML = `
+    <section class="operational-page correlation-layout">
+      <article class="panel v2-panel"><div class="panel-title">Research Correlation · Accepted Historical Returns</div><p class="empty-state">Research correlation remains separate and is not loaded into the operational production bundle.</p></article>
+      <article class="panel v2-panel"><div class="panel-title">Shadow-Live Correlation · Operational Returns Only</div><div id="operationalCorrelation"></div></article>
+    </section>`;
+
+  operationalPanel("Backtesting & Research Lab").innerHTML = `
+    <section class="operational-page">
+      <article class="panel v2-panel"><div class="panel-title">Strategy Detail · Operational Source</div><div id="operationalStrategyDetail"><p class="empty-state">Select a current strategy from Strategies.</p></div></article>
+    </section>`;
+}
+
+function canonicalOperationalArtifact(bundle) {
+  if (!bundle?.shadow_live) throw new Error("Canonical shadow-live operational bundle is unavailable.");
+  return {
+    ...bundle,
+    as_of_date: bundle.market_as_of,
+    portfolio_series_live: bundle.portfolio_series_live,
+    shadow_live: bundle.shadow_live,
+  };
+}
+
+function latestPortfolioRow(shadow) {
+  return (shadow.portfolio_ledger || []).at(-1) || {};
+}
+
+function currentEffectiveCount(shadow) {
+  return Number(latestPortfolioRow(shadow).active_count || shadow.previous_active_count || 0);
+}
+
+function currentEffectiveWeight(shadow) {
+  return Number(latestPortfolioRow(shadow).equal_strategy_weight || (currentEffectiveCount(shadow) ? 1 / currentEffectiveCount(shadow) : 0));
+}
+
+function operationalStrategyRows(shadow) {
+  const executed = shadow.strategy_summary || [];
+  const executedIds = new Set(executed.map((row) => row.strategy_id));
+  const pending = Object.entries(shadow.strategy_details || {})
+    .filter(([id]) => !executedIds.has(id))
+    .map(([strategy_id, details]) => ({
+      strategy_id,
+      strategy_name: details.name || strategy_id,
+      data_status: "PENDING_EFFECTIVE_DATE",
+      validation_status: details.validation_status,
+      membership_effective_date: details.membership_effective_date,
+      sleeve_weight: 1 / Number(shadow.current_active_count || 1),
+      daily_pnl: null,
+      cumulative_pnl: null,
+      cumulative_return: null,
+      long_count: 0,
+      short_count: 0,
+      latest_signal_date: null,
+    }));
+  return [...executed, ...pending];
+}
+
+function renderOperationalHeader(artifact) {
+  const shadow = artifact.shadow_live;
+  const latest = latestPortfolioRow(shadow);
+  document.getElementById("topbarMeta").innerHTML = `
+    <span class="mode-badge">COMBINED PORTFOLIO</span>
+    <span>As-of <strong>${escapeHtml(artifact.market_as_of)}</strong></span>
+    <span>Current N <strong>${currentEffectiveCount(shadow)}</strong></span>
+    <span>Equal sleeve <strong>${pct(currentEffectiveWeight(shadow), 4)}</strong></span>
+    <span>NAV <strong>${money(latest.ending_nav)}</strong></span>`;
+  document.getElementById("secondaryStatusStrip").innerHTML = `
+    <span>RAW DATA SIGNAL RUNNER</span><span>RESEARCH ONLY</span><span>LIVE ALLOCATION 0%</span><span>EXECUTION DISABLED</span><span>NO LIVE FILL</span>`;
+}
+
+function renderOperationalCommandCenter(artifact) {
+  const shadow = artifact.shadow_live;
+  const latest = latestPortfolioRow(shadow);
+  const cumulativeCost = (shadow.portfolio_ledger || []).reduce((sum, row) => sum + Number(row.transaction_cost || 0), 0);
+  const alerts = shadow.alerts || [];
+  document.getElementById("operationalKpis").innerHTML = compactKpiStrip([
+    ["Continuous NAV", money(latest.ending_nav), `Since ${artifact.start_date}`, "positive"],
+    ["Latest Net P&L", money(latest.net_pnl), latest.date || "", cls(latest.net_pnl)],
+    ["Cumulative Net P&L", money(latest.cumulative_pnl), pct(latest.cumulative_return, 3), cls(latest.cumulative_pnl)],
+    ["Transaction Costs", money(cumulativeCost), "Cumulative simulated cost", "warning-text"],
+    ["Current Drawdown", pct(latest.current_drawdown, 3), "Combined Portfolio", "negative"],
+    ["Current Membership", `N=${currentEffectiveCount(shadow)}`, `1/N = ${pct(currentEffectiveWeight(shadow), 4)}`, ""],
+    ["Latest Signal", shadow.latest_valid_target_position_date || "n/a", "Target-position snapshot", ""],
+    ["Latest Execution", shadow.latest_simulated_execution_date || "pending", `${shadow.trade_log_row_count || 0} simulated trades`, ""],
+    ["Data Status", `${shadow.successful_strategy_count}/${shadow.configured_strategy_count}`, `${shadow.partial_strategy_count} partial · ${shadow.unavailable_strategy_count} unavailable · ${alerts.length} alerts`, ""],
+  ]);
+  document.getElementById("combinedMembership").innerHTML = `
+    <div class="research-summary-strip">
+      <span>Portfolio name <strong>Combined Portfolio</strong></span><span>Total research allocation <strong>100%</strong></span>
+      <span>Live allocation <strong>0%</strong></span><span>Gross / net exposure <strong>${num(latest.gross_exposure, 2)} / ${num(latest.net_exposure, 2)}</strong></span>
+      <span>Long / short exposure <strong>${num(latest.long_exposure, 2)} / ${num(latest.short_exposure, 2)}</strong></span>
+    </div>
+    <p><strong>Date-effective membership:</strong> before ${escapeHtml(shadow.membership_effective_date)}, N=${shadow.previous_active_count} at ${pct(shadow.previous_equal_weight, 2)} each. From ${escapeHtml(shadow.membership_effective_date)}, approved N=${shadow.current_active_count} at ${pct(shadow.current_equal_weight, 4)} each.</p>
+    <p><strong>Pending WQ_ALPHA_018 execution:</strong> ${(shadow.pending_targets || []).filter((row) => row.strategy_id === "WQ_ALPHA_018").length} target rows; no fills or trades before a valid effective-date open.</p>`;
+  const rows = shadow.strategy_summary || [];
+  const allocation = document.getElementById("combinedAllocation");
+  allocation.innerHTML = rows.map((row) => `<div class="allocation-bar-row"><span>${escapeHtml(row.strategy_id)}</span><div class="allocation-bar-track"><span class="allocation-bar-fill" style="width:100%"></span></div><strong>${pct(row.sleeve_weight, 2)}</strong></div>`).join("");
+  const contributionRows = (items) => items.map((row) => `<tr><td>${escapeHtml(row.strategy_id)}</td><td class="${cls(row.daily_pnl)}">${money(row.daily_pnl)}</td><td>${pct(row.sleeve_weight, 2)}</td></tr>`).join("");
+  document.getElementById("operationalContributors").innerHTML = `<tr><th>Strategy</th><th>Daily P&L</th><th>Weight</th></tr>${contributionRows([...rows].sort((a,b)=>b.daily_pnl-a.daily_pnl).slice(0,5))}`;
+  document.getElementById("operationalDetractors").innerHTML = `<tr><th>Strategy</th><th>Daily P&L</th><th>Weight</th></tr>${contributionRows([...rows].sort((a,b)=>a.daily_pnl-b.daily_pnl).slice(0,5))}`;
+  renderCombinedHoldings(shadow);
+  document.getElementById("membershipLog").innerHTML = `<tr><th>Effective Date</th><th>Added</th><th>Previous N</th><th>New N</th><th>Previous Weight</th><th>New Weight</th><th>Status</th></tr>${(shadow.membership_timeline || []).map((row) => `<tr><td>${row.effective_date}</td><td>${row.strategy_added}</td><td>${row.previous_active_count}</td><td>${row.new_active_count}</td><td>${pct(row.previous_equal_weight,2)}</td><td>${pct(row.new_equal_weight,4)}</td><td>${row.validation_status}</td></tr>`).join("")}`;
+}
+
+function renderCombinedHoldings(shadow) {
+  const sleeveWeight = currentEffectiveWeight(shadow);
+  const byTicker = new Map();
+  const latestHoldingsDate = (shadow.holdings || []).map((row) => row.date).sort().at(-1);
+  (shadow.holdings || []).filter((row) => row.date === latestHoldingsDate).forEach((row) => {
+    const current = byTicker.get(row.ticker) || { ticker: row.ticker, strategies: new Set(), weight: 0, notional: 0, quantity: 0 };
+    current.strategies.add(row.strategy_id);
+    current.weight += Number(row.target_weight || 0) * sleeveWeight;
+    current.notional += Number(row.simulated_notional || 0);
+    current.quantity += Number(row.simulated_quantity || 0);
+    byTicker.set(row.ticker, current);
+  });
+  const rows = [...byTicker.values()].sort((a,b)=>Math.abs(b.weight)-Math.abs(a.weight)).slice(0,100);
+  document.getElementById("combinedHoldings").innerHTML = `<caption>Latest accepted holdings date: ${escapeHtml(latestHoldingsDate || "n/a")}</caption><tr><th>Ticker</th><th>Underlying Strategies</th><th>Aggregate Weight</th><th>Aggregate Notional</th><th>Aggregate Quantity</th></tr>${rows.map((row)=>`<tr><td>${escapeHtml(row.ticker)}</td><td>${row.strategies.size}</td><td>${pct(row.weight,3)}</td><td>${money(row.notional)}</td><td>${num(row.quantity,2)}</td></tr>`).join("")}`;
+}
+
+function renderOperationalStrategies(artifact) {
+  const shadow = artifact.shadow_live;
+  const rows = operationalStrategyRows(shadow);
+  document.getElementById("operationalStrategies").innerHTML = `<tr><th>ID</th><th>Name</th><th>Status</th><th>Effective Date</th><th>Sleeve Weight</th><th>Daily Return</th><th>Daily P&L</th><th>Cumulative Return</th><th>Cumulative P&L</th><th>Holdings</th><th>Latest Signal</th><th>Data</th><th>Action</th></tr>${rows.map((row)=>`<tr data-operational-strategy="${escapeHtml(row.strategy_id)}"><td>${escapeHtml(row.strategy_id)}</td><td>${escapeHtml(row.strategy_name)}</td><td>${row.data_status === "PENDING_EFFECTIVE_DATE" ? "APPROVED · PENDING" : "ACTIVE · EXECUTED"}</td><td>${escapeHtml(row.membership_effective_date || `Before ${shadow.membership_effective_date}`)}</td><td>${pct(row.sleeve_weight,4)}</td><td>${row.net_return == null ? "N/A" : pct(row.net_return,3)}</td><td>${row.daily_pnl == null ? "N/A" : money(row.daily_pnl)}</td><td>${row.cumulative_return == null ? "N/A" : pct(row.cumulative_return,3)}</td><td>${row.cumulative_pnl == null ? "N/A" : money(row.cumulative_pnl)}</td><td>${Number(row.long_count||0)+Number(row.short_count||0)}</td><td>${escapeHtml(row.latest_signal_date || "pending")}</td><td>${escapeHtml(row.data_status)}</td><td><button class="table-link" data-operational-strategy="${escapeHtml(row.strategy_id)}">View Details</button></td></tr>`).join("")}`;
+  document.querySelectorAll("[data-operational-strategy]").forEach((node) => node.addEventListener("click", () => openOperationalStrategyDetail(node.dataset.operationalStrategy)));
+}
+
+function openOperationalStrategyDetail(strategyId) {
+  const shadow = activeArtifact.shadow_live;
+  const summary = operationalStrategyRows(shadow).find((row) => row.strategy_id === strategyId);
+  const details = shadow.strategy_details?.[strategyId] || {};
+  const latestHoldingsDate = (shadow.holdings || []).map((row) => row.date).sort().at(-1);
+  const holdings = (shadow.holdings || []).filter((row) => row.strategy_id === strategyId && row.date === latestHoldingsDate);
+  const trades = (shadow.trades || []).filter((row) => row.strategy_id === strategyId);
+  document.getElementById("operationalStrategyDetail").innerHTML = `
+    <div class="research-summary-strip"><span>ID <strong>${escapeHtml(strategyId)}</strong></span><span>Status <strong>${summary.data_status === "PENDING_EFFECTIVE_DATE" ? "APPROVED · PENDING" : "ACTIVE · EXECUTED"}</strong></span><span>Effective <strong>${escapeHtml(details.membership_effective_date || `Before ${shadow.membership_effective_date}`)}</strong></span><span>Current holdings <strong>${holdings.length}</strong></span><span>Trades <strong>${trades.length}</strong></span></div>
+    <p><strong>Economic hypothesis:</strong> ${escapeHtml(details.rationale || "Stored in accepted research history; not duplicated in the operational ledger.")}</p>
+    <p><strong>Signal definition:</strong> ${escapeHtml(details.formula || "Frozen registered strategy function.")}</p>
+    <p><strong>Universe:</strong> CURRENT_LISTED_DIAGNOSTIC · SURVIVORSHIP_BIAS_PRESENT. <strong>Execution:</strong> NEXT_OPEN_TO_OPEN · simulated · NO LIVE FILL.</p>
+    <p><strong>Shadow-live:</strong> daily P&L ${summary.daily_pnl == null ? "pending" : money(summary.daily_pnl)} · cumulative P&L ${summary.cumulative_pnl == null ? "pending" : money(summary.cumulative_pnl)} · data ${escapeHtml(summary.data_status)}.</p>
+    <p><strong>Limitations:</strong> ${escapeHtml(details.limitations || "Research only; live allocation 0%; execution disabled.")}</p>`;
+  setActiveTab("Backtesting & Research Lab");
+}
+
+function renderOperationalDailyPerformance(artifact) {
+  const shadow = artifact.shadow_live;
+  const ledger = shadow.portfolio_ledger || [];
+  drawSingleMetricChart(document.getElementById("operationalNavCanvas"), ledger.map((row)=>row.ending_nav), { color: "#66d9ef", emptyMessage: "No completed portfolio intervals." });
+  document.getElementById("dailyPortfolioLedger").innerHTML = `<tr><th>Date</th><th>Segment</th><th>Beginning NAV</th><th>Gross P&L</th><th>Cost</th><th>Net P&L</th><th>Daily Return</th><th>Ending NAV</th><th>Cumulative Return</th><th>Cumulative P&L</th><th>Drawdown</th><th>N</th><th>Weight</th></tr>${ledger.map((row)=>`<tr><td>${row.date}</td><td>${row.record_label}</td><td>${money(row.beginning_nav)}</td><td>${money(row.gross_pnl)}</td><td>${money(row.transaction_cost)}</td><td>${money(row.net_pnl)}</td><td>${pct(row.daily_return,3)}</td><td>${money(row.ending_nav)}</td><td>${pct(row.cumulative_return,3)}</td><td>${money(row.cumulative_pnl)}</td><td>${pct(row.current_drawdown,3)}</td><td>${row.active_count}</td><td>${pct(row.equal_strategy_weight,4)}</td></tr>`).join("")}`;
+  const rows = shadow.strategy_summary || [];
+  document.getElementById("dailyStrategyLedger").innerHTML = `<tr><th>Strategy</th><th>Interval</th><th>Daily Return</th><th>Daily P&L</th><th>Cumulative Return</th><th>Cumulative P&L</th><th>Cost</th><th>Segment</th></tr>${rows.map((row)=>`<tr><td>${row.strategy_id}</td><td>${row.open_to_open_interval}</td><td>${pct(row.net_return,3)}</td><td>${money(row.daily_pnl)}</td><td>${pct(row.cumulative_return,3)}</td><td>${money(row.cumulative_pnl)}</td><td>${money(row.transaction_cost)}</td><td>${row.record_label}</td></tr>`).join("")}`;
+}
+
+function renderOperationalTradeLog() {
+  const shadow = activeArtifact.shadow_live;
+  const from = document.getElementById("tradeDateFrom")?.value || "";
+  const to = document.getElementById("tradeDateTo")?.value || "";
+  const strategy = (document.getElementById("tradeStrategy")?.value || "").toUpperCase();
+  const ticker = (document.getElementById("tradeTicker")?.value || "").toUpperCase();
+  const action = document.getElementById("tradeAction")?.value || "";
+  const rows = (shadow.trades || []).filter((row)=>(!from||row.execution_date>=from)&&(!to||row.execution_date<=to)&&(!strategy||row.strategy_id.includes(strategy))&&(!ticker||row.ticker.includes(ticker))&&(!action||row.action===action));
+  document.getElementById("tradeLogCount").textContent = `${rows.length} rows`;
+  document.getElementById("operationalTradeLog").innerHTML = `<tr><th>Date</th><th>Strategy</th><th>Ticker</th><th>Action</th><th>Previous Weight</th><th>Target Weight</th><th>Delta Weight</th><th>Quantity</th><th>Execution Price</th><th>Notional</th><th>Cost</th><th>Reason</th><th>Fill</th></tr>${rows.map((row)=>`<tr><td>${row.execution_date}</td><td>${row.strategy_id}</td><td>${row.ticker}</td><td>${row.action}</td><td>${pct(row.previous_weight,3)}</td><td>${pct(row.target_weight,3)}</td><td>${pct(row.delta_weight,3)}</td><td>${num(row.simulated_quantity,3)}</td><td>${money(row.simulated_execution_price)}</td><td>${money(row.simulated_notional)}</td><td>${money(row.transaction_cost_amount)}</td><td>${row.trade_reason}</td><td>${row.fill_status}</td></tr>`).join("")}`;
+}
+
+function renderOperationalCorrelation(artifact) {
+  const correlation = artifact.shadow_live.correlation || {};
+  document.getElementById("operationalCorrelation").innerHTML = `<div class="research-summary-strip"><span>Status <strong>${escapeHtml(correlation.status || "NOT ENOUGH LIVE HISTORY")}</strong></span><span>Observations <strong>${correlation.observations || 0}</strong></span><span>Minimum <strong>${correlation.minimum_observations || 20}</strong></span></div><p>${correlation.observations < correlation.minimum_observations ? "NOT ENOUGH LIVE HISTORY. Unavailable correlations are not filled with zero." : "Shadow-live correlation is available."}</p>`;
+}
+
 async function init() {
   renderTabs();
-  loadLocalDecisionEvents();
+  buildOperationalProductionShell();
   document.body.classList.add("app-loading");
-  const [, artifact, overlay, researchBundle, shadowBundle] = await Promise.all([
-    probeWorkstationApi(),
-    loadArtifact(),
-    loadLiveOverlay(),
-    loadUsEquityResearchBundle(),
-    loadShadowLiveBundle(),
-  ]);
-  factoryResearchBundle = researchBundle;
-  mergeLiveOverlay(artifact, overlay);
-  mergeShadowLiveBundle(artifact, shadowBundle);
-  hydrateFactoryResearch(artifact);
-  activeArtifact = artifact;
-  initProposalSession(artifact);
-  renderTopHeader(artifact);
-  renderKpis(artifact);
-  renderTables(artifact);
-  renderWorkstationPanels(artifact);
-  redrawAllCharts(artifact);
-  renderTruthDisclosure(artifact);
-  installOperationalControls(artifact);
-  installLiveControls(artifact);
-  installStrategyMonitorControls(artifact);
-  installStrategyDrawerControls(artifact);
-  const shadowFilter = document.getElementById("shadowStrategyStatusFilter");
-  if (shadowFilter) shadowFilter.addEventListener("change", () => renderShadowStrategyRegistry(shadowFilter.value));
-  renderShadowStrategyRegistry();
-  renderShadowOperationalPanels(artifact);
-  ["shadowTradeDateFromFilter", "shadowTradeDateToFilter", "shadowTradeStrategyFilter", "shadowTradeTickerFilter", "shadowTradeActionFilter"].forEach((id) => document.getElementById(id)?.addEventListener("input", renderShadowTradeLog));
-  if (hasFactoryResearch()) {
-    renderFactoryResearchArchitectureBanner();
-    refreshResearchLabViews(artifact);
-  }
-  installChartObservers(artifact);
-  refreshProposalStatusViews(artifact);
+  const shadowBundle = await loadShadowLiveBundle();
+  activeArtifact = canonicalOperationalArtifact(shadowBundle);
+  renderOperationalHeader(activeArtifact);
+  renderOperationalCommandCenter(activeArtifact);
+  renderOperationalStrategies(activeArtifact);
+  renderOperationalDailyPerformance(activeArtifact);
+  renderOperationalTradeLog();
+  renderOperationalCorrelation(activeArtifact);
+  ["tradeDateFrom", "tradeDateTo", "tradeStrategy", "tradeTicker", "tradeAction"].forEach((id) => document.getElementById(id)?.addEventListener("input", renderOperationalTradeLog));
   document.body.classList.remove("app-loading");
-  scheduleSecondaryRender(artifact);
-  scheduleResearchExtensionLoad(artifact);
 }
 
 init();
