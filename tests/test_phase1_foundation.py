@@ -1,0 +1,142 @@
+"""Focused tests for the Phase 1 canonical contract and shared UI shell."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from src.reporting.canonical_frontend_contract import (
+    CanonicalContractError,
+    build_canonical_frontend_contract,
+    validate_canonical_frontend_contract,
+)
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE_PATH = ROOT / "dashboard/data/shadow_live_bundle.json"
+CONTRACT_PATH = ROOT / "dashboard/data/canonical_operational.json"
+
+
+def source_bundle() -> dict:
+    return json.loads(SOURCE_PATH.read_text(encoding="utf-8"))
+
+
+def contract() -> dict:
+    return json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
+
+
+def test_committed_contract_matches_builder_and_has_required_sections():
+    built = build_canonical_frontend_contract(source_bundle())
+    assert built == contract()
+    validate_canonical_frontend_contract(built)
+    assert set(
+        (
+            "portfolio_summary",
+            "membership_timeline",
+            "strategies",
+            "portfolio_daily",
+            "strategy_daily",
+            "holdings",
+            "trades",
+            "operational_status",
+            "alerts",
+            "pending_membership",
+        )
+    ).issubset(built)
+
+
+def test_no_legacy_proxy_or_old_allocation_model_enters_contract():
+    data = contract()
+    serialized = json.dumps(data)
+    internal_ids = {row["internal_id"] for row in data["strategies"]}
+    assert not any(strategy_id.startswith(("STRAT_", "PROTO_", "CAND_")) for strategy_id in internal_ids)
+    assert "dashboard_artifact.json" not in serialized
+    assert "monitored_20" not in serialized.lower()
+    assert "allocated_10" not in serialized.lower()
+    assert "target_weight" not in data["strategies"][0]
+    assert all(state["equal_weight"] != 0.10 for state in data["membership_timeline"])
+
+
+def test_strategy_identifiers_are_stable_and_names_remain_separate():
+    strategies = contract()["strategies"]
+    assert [row["display_id"] for row in strategies] == [f"#{index:06d}" for index in range(1, 18)]
+    assert all(row["internal_id"] != row["name"] for row in strategies)
+    assert strategies[-1]["internal_id"] == "WQ_ALPHA_018"
+    assert strategies[-1]["display_id"] == "#000017"
+
+
+def test_missing_values_remain_missing_and_display_only_normalizes_negative_zero():
+    data = contract()
+    pending = next(row for row in data["strategies"] if row["internal_id"] == "WQ_ALPHA_018")
+    assert pending["daily_pnl"] is None
+    assert pending["cumulative_return"] is None
+    assert data["portfolio_daily"][-1]["current_drawdown"] is None
+
+    components = (ROOT / "dashboard/foundation-components.js").read_text(encoding="utf-8")
+    assert "Object.is(Number(value), -0) ? 0 : Number(value)" in components
+    assert 'value == null || !Number.isFinite(Number(value))' in components
+
+
+def test_membership_timeline_supports_16_then_17_and_weights_sum_to_one():
+    timeline = contract()["membership_timeline"]
+    assert [state["n"] for state in timeline] == [16, 17]
+    assert [state["state"] for state in timeline] == ["executed", "approved_pending"]
+    for state in timeline:
+        assert len(state["member_internal_ids"]) == state["n"]
+        assert state["n"] * state["equal_weight"] == pytest.approx(1.0)
+
+
+def test_invalid_legacy_contract_is_rejected():
+    invalid = contract()
+    invalid["strategies"][0]["internal_id"] = "STRAT_001"
+    with pytest.raises(CanonicalContractError, match="legacy proxy"):
+        validate_canonical_frontend_contract(invalid)
+
+
+def test_application_shell_and_shared_components_are_wired():
+    index = (ROOT / "dashboard/index.html").read_text(encoding="utf-8")
+    app = (ROOT / "dashboard/foundation-app.js").read_text(encoding="utf-8")
+    components = (ROOT / "dashboard/foundation-components.js").read_text(encoding="utf-8")
+    css = (ROOT / "dashboard/foundation.css").read_text(encoding="utf-8")
+
+    assert "foundation-components.js" in index
+    assert "foundation-app.js" in index
+    assert '<script src="app.js"></script>' not in index
+    for component in (
+        "PageHeader",
+        "SectionHeader",
+        "MetricCard",
+        "StatusBadge",
+        "DataTable",
+        "ChartPanel",
+        "EmptyState",
+        "Tabs",
+        "FilterBar",
+        "DetailDrawer",
+        "AlertBanner",
+        "SplitPanel",
+    ):
+        assert component in components
+    assert "detail-drawer open" not in app
+    assert 'drawer.classList.add("open")' in app
+    assert "--selected:" in css
+    assert "--hover:" in css
+
+
+def test_default_page_load_is_local_canonical_only():
+    index = (ROOT / "dashboard/index.html").read_text(encoding="utf-8")
+    app = (ROOT / "dashboard/foundation-app.js").read_text(encoding="utf-8")
+    server = (ROOT / "scripts/run_workstation_server.py").read_text(encoding="utf-8")
+    main = server[server.index("def main(") : server.index('if __name__ == "__main__":')]
+
+    assert app.count("fetch(") == 1
+    assert 'fetch("data/canonical_operational.json"' in app
+    for blocked in ("yfinance", "sec.gov", "/api/live-summary", "dashboard_artifact.json", "news"):
+        assert blocked not in app.lower()
+        assert blocked not in index.lower()
+    assert "configure_yfinance_cache(" not in main
+    assert "ensure_deployment_artifact(" not in main
+    assert "_startup_refresh(" not in main
+    assert "_intraday_scheduler_loop(" not in main

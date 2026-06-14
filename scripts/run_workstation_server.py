@@ -1,4 +1,4 @@
-"""Serve the dashboard and expose rebalance simulation + live data APIs."""
+"""Serve the local dashboard; default page load is committed operational data only."""
 
 from __future__ import annotations
 
@@ -481,41 +481,13 @@ def main(
     no_intraday_scheduler: bool = False,
 ) -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    configure_yfinance_cache(PROJECT_ROOT)
-    initialize_database(PROJECT_ROOT / "output/shadow/strategy_shadow.db").close()
-    artifact = ensure_deployment_artifact()
-    WorkstationHandler.warm_artifact_caches(artifact)
-
     bind_host, bind_port = resolve_server_bind(host, port)
-    if refresh_on_start and not is_demo_hosting():
-        _startup_refresh()
-    elif refresh_on_start:
-        print("Startup live refresh skipped on demo hosting to avoid yfinance rate limits.")
-    cfg = load_intraday_config(PROJECT_ROOT / "data/config/intraday_refresh.yaml")
-    start_scheduler = intraday_scheduler_enabled(
-        config_enabled=bool(cfg.get("enabled", True)),
-        force_start=intraday_scheduler,
-        force_disable=no_intraday_scheduler,
-    )
-    set_background_scheduler_enabled(start_scheduler)
-    if start_scheduler:
-        scheduler_thread = threading.Thread(target=_intraday_scheduler_loop, args=(PROJECT_ROOT,), daemon=True)
-        scheduler_thread.start()
-        print("Intraday proxy scheduler thread started.")
-    elif is_demo_hosting():
-        print("Intraday scheduler disabled on demo hosting (manual refresh only). Set ENABLE_INTRADAY_SCHEDULER=1 to override.")
-    elif no_intraday_scheduler:
-        print("Intraday proxy scheduler disabled via --no-intraday-scheduler.")
-    demo_label = demo_scheduler_label(start_scheduler)
-    if demo_label:
-        print(f"Demo hosting mode: {demo_label}")
+    set_background_scheduler_enabled(False)
+    if refresh_on_start or intraday_scheduler:
+        print("External refresh and scheduler are disabled for the Phase 1 local foundation.")
     server = ThreadingHTTPServer((bind_host, bind_port), WorkstationHandler)
     print(f"Risk Manager workstation server running at http://{bind_host}:{bind_port}/dashboard/index.html")
-    print(
-        "APIs: POST /api/simulate | GET /api/live-summary | GET /api/artifact/bootstrap | "
-        "GET /api/artifact/research | GET /api/refresh/status | "
-        "POST /api/refresh | GET /api/snapshot/latest"
-    )
+    print("Default page load: dashboard/data/canonical_operational.json (committed local only)")
     server.serve_forever()
 
 

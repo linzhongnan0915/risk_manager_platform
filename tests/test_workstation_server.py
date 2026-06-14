@@ -88,7 +88,12 @@ def test_root_redirect_and_dashboard_assets():
         assert int(headers["content-length"]) == len(body)
         assert b"<!doctype html" in body.lower()
 
-        for asset in ("/dashboard/styles.css", "/dashboard/components.js", "/dashboard/app.js"):
+        for asset in (
+            "/dashboard/foundation.css",
+            "/dashboard/foundation-components.js",
+            "/dashboard/foundation-app.js",
+            "/dashboard/data/canonical_operational.json",
+        ):
             asset_status, asset_headers, asset_body = _fetch(f"{base}{asset}")
             assert asset_status == 200
             assert int(asset_headers["content-length"]) == len(asset_body)

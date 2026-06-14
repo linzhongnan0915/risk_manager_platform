@@ -30,29 +30,20 @@ def test_shadow_bundle_dashboard_contract():
     assert shadow["reconciliation"]["trade_costs_equal_strategy_ledger_costs"] is True
 
 
-def test_dashboard_separates_shadow_live_from_research():
+def test_dashboard_foundation_uses_canonical_operational_contract():
     index = (ROOT / "dashboard/index.html").read_text(encoding="utf-8")
-    app = (ROOT / "dashboard/app.js").read_text(encoding="utf-8")
+    app = (ROOT / "dashboard/foundation-app.js").read_text(encoding="utf-8")
     for marker in (
-        "Shadow-Live Pipeline",
-        "Shadow-Live Simulated Trade Log",
-        "Shadow-Live Correlation",
-        "Separate From Research Backtest",
-        "shadowTradeDateFromFilter",
-        "shadowTradeDateToFilter",
-        "shadowTradeStrategyFilter",
-        "shadowTradeTickerFilter",
-        "shadowTradeActionFilter",
+        "Foundation Preview",
+        "foundation-components.js",
+        "foundation-app.js",
     ):
         assert marker in index
     for marker in (
-        "loadShadowLiveBundle",
-        "mergeShadowLiveBundle",
-        "renderShadowOperationalPanels",
-        "renderResearchLabShadowDetail",
-        "Research and shadow-live returns are not mixed.",
-        "NO LIVE FILL",
-        "RAW DATA SIGNAL RUNNER",
-        "accepted-series historical reference only",
+        "Canonical Data Foundation",
+        "canonical_operational.json",
+        "Simulated, no live fill",
+        "Approved membership",
+        "Unavailable",
     ):
         assert marker in app
