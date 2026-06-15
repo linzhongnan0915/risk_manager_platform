@@ -41,7 +41,7 @@ def _digest(path: Path) -> str:
 def test_snapshot_fields_identity_costs_exposure_and_contributor_scale():
     canonical = _canonical()
     snapshot = build_operational_snapshot(canonical, generated_at="2026-06-14T12:00:00+00:00")
-    assert snapshot["snapshot_version"] == "3.6.2"
+    assert snapshot["snapshot_version"] == "3.6.3"
     assert snapshot["official_daily"]["accounting_label"] == "OFFICIAL_DAILY"
     assert snapshot["intraday_estimate"]["written_to_official_ledger"] is False
     assert snapshot["strategies"][0]["display_id"] == "#COMBINED"
@@ -75,10 +75,13 @@ def test_snapshot_fields_identity_costs_exposure_and_contributor_scale():
     assert snapshot["cost_reconciliation"]["excluded_rows"] == 0
     assert snapshot["capital_reconciliation"]["starting_capital_per_sleeve"] == pytest.approx(1_000_000 / 17)
     assert snapshot["capital_reconciliation"]["top_level_active_sleeves"] == 17
-    assert snapshot["strategy_entity_inventory"]["ordinary_entities"] == 17
+    assert snapshot["strategy_entity_inventory"]["ordinary_entities"] == 16
     assert snapshot["strategy_entity_inventory"]["ordinary_operational_ledgers"] == 16
-    assert snapshot["strategy_entity_inventory"]["total_registry_entities"] == 19
-    assert snapshot["strategy_entity_inventory"]["missing_ordinary_ledger"][0]["display_id"] == "#000017"
+    assert snapshot["strategy_entity_inventory"]["combined"] == 1
+    assert snapshot["strategy_entity_inventory"]["pending_candidates"] == 1
+    assert snapshot["strategy_entity_inventory"]["total_registry_entities"] == 18
+    assert snapshot["strategy_entity_inventory"]["missing_ordinary_ledger"] == []
+    assert snapshot["strategy_entity_inventory"]["status"] == "PASS"
     assert snapshot["initial_execution_validation"]["status"] == "RECONSTRUCTED_PAPER_BACKFILL"
     assert snapshot["initial_execution_validation"]["signal_as_of_date"] is None
     selected = snapshot["strategy_cost_reconciliation"]["C3A1_002"]

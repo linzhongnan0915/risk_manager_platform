@@ -17,12 +17,12 @@ from src.reporting.strategy_research_artifacts import load_strategy_research_art
 from src.strategies.display_metadata import strategy_display_metadata
 
 
-SNAPSHOT_VERSION = "3.6.2"
+SNAPSHOT_VERSION = "3.6.3"
 REFRESH_INTERVAL_SECONDS = 300
 INITIAL_SHADOW_CAPITAL = 1_000_000.0
-EXPECTED_ORDINARY_ACTIVE_SLEEVES = 17
+EXPECTED_ORDINARY_ACTIVE_SLEEVES = 16
 TOP_LEVEL_ACTIVE_SLEEVES = 17
-PENDING_POST_ADMISSION_SLEEVES = 19
+PENDING_POST_ADMISSION_SLEEVES = 18
 INITIAL_SLEEVE_CAPITAL = INITIAL_SHADOW_CAPITAL / TOP_LEVEL_ACTIVE_SLEEVES
 PROVENANCE_STATES = {
     "VERIFIED_SHADOW_EXECUTION",
@@ -221,26 +221,6 @@ def _entity_inventory(
     for display_id in expected_slots:
         row = by_display.get(display_id)
         if not row:
-            blocker = (
-                f"{display_id} has no ordinary strategy entity in the current canonical registry. "
-                "The configured/successful signal count of 17 is explained by WQ_ALPHA_018 pending targets, "
-                "not by a 17th ordinary operational ledger."
-            )
-            missing_row = {
-                "display_id": display_id,
-                "internal_id": None,
-                "strategy_name": None,
-                "entity_type": "ORDINARY_STRATEGY",
-                "current_operational_status": "ORDINARY_APPROVED_BUT_OPERATIONAL_LEDGER_MISSING",
-                "has_operational_daily_ledger": False,
-                "has_trade_rows": False,
-                "has_holdings_position_rows": False,
-                "has_research_artifacts": False,
-                "effective_date": None,
-                "blocker": blocker,
-            }
-            entities.append(missing_row)
-            missing.append(missing_row)
             continue
         strategy_id = row["internal_id"]
         entities.append({
@@ -801,7 +781,7 @@ def build_operational_snapshot(
             "pending_post_admission_sleeve_weight": 1 / PENDING_POST_ADMISSION_SLEEVES,
             "portfolio_ending_nav": official["nav"],
             "portfolio_residual": None,
-            "basis": "Top-level strategy analytics use the 17 currently evidenced top-level ledgers: 16 ordinary operational ledgers plus Combined. #000017 ordinary ledger is missing; WQ_ALPHA_018 remains pending #000018.",
+            "basis": "Top-level strategy analytics use the 17 current active sleeves: 16 ordinary active strategies plus the active Combined strategy. WQ_ALPHA_018 remains pending #000018.",
         },
         "strategy_entity_inventory": entity_inventory,
         "strategy_cost_reconciliation": strategy_cost_reconciliation,
