@@ -96,6 +96,22 @@ def test_membership_timeline_supports_combined_as_17th_then_wq_as_18th_sleeve():
     assert combined["approved_constituent_equal_weight"] == pytest.approx(1 / 17)
 
 
+def test_strategy_monitor_binds_explicit_summary_and_intraday_row_fields():
+    app = (ROOT / "dashboard/foundation-app.js").read_text(encoding="utf-8")
+    assert "Total Registry Entities" in app
+    assert "Ordinary Active" in app
+    assert "Current Top-Level Active" in app
+    assert "Pending Candidates" in app
+    assert "Combined Constituents" in app
+    assert "Top-Level Equal Sleeve" in app
+    assert "Combined Internal Weight" in app
+    assert "intraday_estimated_pnl" in app
+    assert "intraday_estimated_nav" in app
+    assert "intraday_estimate_unavailable_reason" in app
+    assert "data_state||r.data_status" in app
+    assert app.count("function strategyMonitorPage()") == 1
+
+
 def test_complete_strategy_history_is_published_without_mixing_research():
     data = contract()
     active_ids = {row["internal_id"] for row in data["strategies"] if row["membership_state"] == "executed"}

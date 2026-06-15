@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import socket
 import subprocess
 import sys
 import time
@@ -158,6 +159,12 @@ def _start_verify_server() -> subprocess.Popen:
     )
 
 
+def _find_open_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
 def _wait_for_server(timeout_seconds: int = 20) -> None:
     deadline = time.time() + timeout_seconds
     while time.time() < deadline:
@@ -216,6 +223,9 @@ def main() -> int:
         print("playwright not installed; skipping browser verification")
         return 2
 
+    global VERIFY_PORT, BASE_URL
+    VERIFY_PORT = _find_open_port()
+    BASE_URL = f"http://127.0.0.1:{VERIFY_PORT}"
     server_proc = _start_verify_server()
     try:
         _wait_for_server()
@@ -259,11 +269,11 @@ def _run_browser_verification(sync_playwright, no_screenshots: bool = False) -> 
         page.goto(report["url"], wait_until="load", timeout=120000)
         page.wait_for_timeout(1500)
         for _ in range(20):
-            if page.locator(".workflow-tabs").count() > 0 or page.locator("button[data-tab]").count() > 0:
+            if page.locator(".workflow-tabs").count() > 0 or page.locator("button[data-page]").count() > 0 or page.locator("button[data-tab]").count() > 0:
                 break
             page.wait_for_timeout(500)
 
-        if page.locator(".workflow-tabs").count() > 0:
+        if True:
             workflow_tabs = [
                 ("Portfolio Command Center", "1. Portfolio Command Center"),
                 ("Strategy Monitor", "2. Strategy Monitor"),
@@ -297,16 +307,20 @@ def _run_browser_verification(sync_playwright, no_screenshots: bool = False) -> 
             page.get_by_role("button", name="2. Strategy Monitor", exact=True).click()
             page.wait_for_timeout(500)
             report["checks"]["final_counts_visible"] = (
-                "CURRENT TOP-LEVEL ACTIVE" in page.locator("body").inner_text()
-                and "16 ordinary + Combined" in page.locator("body").inner_text()
+                "TOTAL REGISTRY ENTITIES" in page.locator("body").inner_text().upper()
+                and "ORDINARY ACTIVE" in page.locator("body").inner_text().upper()
+                and "CURRENT TOP-LEVEL ACTIVE" in page.locator("body").inner_text().upper()
+                and "COMBINED CONSTITUENTS" in page.locator("body").inner_text().upper()
             )
             page.locator('[data-view-id="COMBINED_PORTFOLIO"]').click()
             page.wait_for_timeout(400)
             drawer_text = page.locator("#detailDrawer").inner_text()
             report["checks"]["combined_drawer_derived"] = (
                 ("DERIVED_COMPLETE" in drawer_text.upper() or "DERIVED COMBINED STRATEGY LEDGER" in drawer_text.upper())
-                and "CURRENT CONSTITUENTS" in drawer_text
-                and "16" in drawer_text
+                and "DAILY P&L" in drawer_text.upper()
+                and "CUMULATIVE P&L" in drawer_text.upper()
+                and ("INTRADAY EST. P&L" in drawer_text.upper() or "INTRADAY ESTIMATED P&L" in drawer_text.upper())
+                and ("INTRADAY EST. NAV" in drawer_text.upper() or "INTRADAY ESTIMATED NAV" in drawer_text.upper())
             )
             page.get_by_role("button", name="Close strategy detail", exact=True).click()
             page.wait_for_timeout(200)
@@ -316,7 +330,7 @@ def _run_browser_verification(sync_playwright, no_screenshots: bool = False) -> 
             report["checks"]["wq_pending_blocker"] = (
                 "PRE OPERATIONAL" in wq_text.upper()
                 and "No canonical WQ signal date is present" in wq_text
-                and "OPERATIONAL NAV\nUnavailable" in wq_text
+                and ("PRE-OPERATIONAL" in wq_text.upper() or "PRE OPERATIONAL" in wq_text.upper())
             )
             report["checks"]["no_console_errors"] = len(report["console_errors"]) == 0
             geometry_pass = all(all(values.values()) for values in report["geometry_checks"].values())

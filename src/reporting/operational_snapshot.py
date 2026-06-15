@@ -17,7 +17,7 @@ from src.reporting.strategy_research_artifacts import load_strategy_research_art
 from src.strategies.display_metadata import strategy_display_metadata
 
 
-SNAPSHOT_VERSION = "3.6.5"
+SNAPSHOT_VERSION = "3.6.6"
 REFRESH_INTERVAL_SECONDS = 300
 INITIAL_SHADOW_CAPITAL = 1_000_000.0
 EXPECTED_ORDINARY_ACTIVE_SLEEVES = 16
@@ -455,6 +455,7 @@ def build_operational_snapshot(
             trade["fill_type"] = "No Verified Paper Fill"
         trades.append(trade)
     holdings = _current_holdings(canonical["holdings"])
+    published_holdings = (intraday or {}).get("holdings") or holdings
     metadata = strategy_display_metadata(canonical["strategies"])
     metadata_by_id = {row["internal_id"]: row for row in metadata}
     research_by_id = strategy_research_details or {}
@@ -488,11 +489,11 @@ def build_operational_snapshot(
     holding_by_id: dict[str, list[dict]] = {}
     for row in trades:
         trade_by_id.setdefault(row["strategy_id"], []).append(row)
-    for row in holdings:
+    for row in published_holdings:
         holding_by_id.setdefault(row["strategy_id"], []).append(row)
 
     strategy_intraday = dict((intraday or {}).get("strategy_contribution") or {})
-    if intraday and "COMBINED_PORTFOLIO" not in strategy_intraday and combined_member_ids:
+    if intraday and strategy_intraday.get("COMBINED_PORTFOLIO") is None and combined_member_ids:
         member_estimates = [
             float(strategy_intraday[strategy_id])
             for strategy_id in combined_member_ids
@@ -544,6 +545,22 @@ def build_operational_snapshot(
             row for row in current
             if row.get("latest_price") is not None and row.get("daily_estimated_pnl") is not None
         ]
+        intraday_pnl = strategy_intraday.get(internal_id)
+        intraday_nav = (
+            daily.get("ending_sleeve_nav") + intraday_pnl
+            if daily.get("ending_sleeve_nav") is not None and intraday_pnl is not None
+            else None
+        )
+        if source.get("membership_state") == "approved_pending":
+            intraday_unavailable_reason = "Pre-operational"
+        elif intraday_pnl is not None:
+            intraday_unavailable_reason = None
+        elif not current and internal_id != "COMBINED_PORTFOLIO":
+            intraday_unavailable_reason = "No current holdings"
+        elif current and len(covered_current) != len(current):
+            intraday_unavailable_reason = "Price unavailable"
+        else:
+            intraday_unavailable_reason = "Estimate unavailable"
         current_weights = [float(row.get("target_weight") or 0) for row in current]
         strategy_trades = trade_by_id.get(internal_id, [])
         latest_execution = max((row.get("execution_date") or "" for row in strategy_trades), default=None)
@@ -570,6 +587,7 @@ def build_operational_snapshot(
                 "membership_effective_date": membership_effective,
                 "current_operational_status": current_operational_status,
                 "current_operational_label": PROVENANCE_LABELS[current_operational_status],
+                "data_state": source.get("data_status"),
                 "ending_nav": daily.get("ending_sleeve_nav"),
                 "daily_return": daily.get("net_return"),
                 "daily_pnl": daily.get("daily_pnl"),
@@ -608,13 +626,11 @@ def build_operational_snapshot(
                     else _last_rebalance(internal_id, trades, _first_date(strategy_history))
                 ),
                 "last_execution": latest_execution,
-                "estimated_daily_pnl": strategy_intraday.get(internal_id),
-                "intraday_estimated_pnl": strategy_intraday.get(internal_id),
-                "estimated_strategy_nav": (
-                    daily.get("ending_sleeve_nav") + strategy_intraday[internal_id]
-                    if daily.get("ending_sleeve_nav") is not None and strategy_intraday.get(internal_id) is not None
-                    else None
-                ),
+                "estimated_daily_pnl": intraday_pnl,
+                "intraday_estimated_pnl": intraday_pnl,
+                "estimated_strategy_nav": intraday_nav,
+                "intraday_estimated_nav": intraday_nav,
+                "intraday_estimate_unavailable_reason": intraday_unavailable_reason,
                 "latest_delayed_price_as_of": (intraday or {}).get("market_data_as_of"),
                 "price_coverage": {
                     "priced": len(covered_current),
@@ -627,6 +643,7 @@ def build_operational_snapshot(
             strategy_record.update(
                 {
                     "data_status": "DERIVED_COMPLETE",
+                    "data_state": "DERIVED_COMPLETE",
                     "current_operational_status": "RECONSTRUCTED_PAPER_BACKFILL",
                     "current_operational_label": "Derived Combined Strategy Ledger",
                     "operational_data_source": "ordinary strategy operational daily ledgers",
@@ -777,7 +794,7 @@ def build_operational_snapshot(
         "reconciliation_status": canonical["portfolio_summary"].get("data_status"),
         "strategies": strategies,
         "strategy_display_metadata": metadata,
-        "holdings": (intraday or {}).get("holdings") or holdings,
+        "holdings": published_holdings,
         "strategy_contribution": [
             {
                 "internal_id": row["internal_id"],
@@ -891,6 +908,7 @@ def build_operational_snapshot(
 
 def load_or_build_operational_snapshot(root: Path) -> dict[str, Any]:
     paths = _paths(root)
+    existing = {}
     if paths["snapshot"].exists():
         existing = _read_json(paths["snapshot"], {})
         if (
@@ -904,6 +922,28 @@ def load_or_build_operational_snapshot(root: Path) -> dict[str, Any]:
     research = load_strategy_research_artifacts(root, canonical["strategies"])
     snapshot = build_operational_snapshot(
         canonical,
+        intraday={
+            "provider": existing.get("intraday_estimate", {}).get("provider"),
+            "estimated_nav": existing.get("intraday_estimate", {}).get("estimated_nav"),
+            "estimated_pnl": existing.get("intraday_estimate", {}).get("estimated_pnl"),
+            "market_data_as_of": existing.get("intraday_estimate", {}).get("market_data_as_of"),
+            "covered_tickers": existing.get("intraday_estimate", {}).get("covered_tickers"),
+            "missing_tickers": existing.get("intraday_estimate", {}).get("missing_tickers"),
+            "stale_tickers": existing.get("intraday_estimate", {}).get("stale_tickers"),
+            "residual_pnl": existing.get("intraday_estimate", {}).get("residual_pnl"),
+            "holdings": existing.get("holdings"),
+            "strategy_contribution": {
+                row["internal_id"]: row.get("intraday_estimated_pnl")
+                for row in existing.get("strategies", [])
+            },
+            "ticker_security_contribution": existing.get("ticker_security_contribution"),
+            "refresh_meta": {
+                "data_freshness": existing.get("data_freshness"),
+                "market_session_status": existing.get("market_session_status"),
+                "last_successful_refresh": existing.get("last_successful_refresh"),
+                "next_refresh": existing.get("next_refresh"),
+            },
+        } if existing.get("intraday_estimate", {}).get("provider") else None,
         decisions=read_decisions(root),
         operational_pricing_universe_size=source.get("operational_pricing_universe_size"),
         strategy_research_details=research,

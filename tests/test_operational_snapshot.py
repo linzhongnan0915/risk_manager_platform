@@ -41,7 +41,7 @@ def _digest(path: Path) -> str:
 def test_snapshot_fields_identity_costs_exposure_and_contributor_scale():
     canonical = _canonical()
     snapshot = build_operational_snapshot(canonical, generated_at="2026-06-14T12:00:00+00:00")
-    assert snapshot["snapshot_version"] == "3.6.5"
+    assert snapshot["snapshot_version"] == "3.6.6"
     assert snapshot["official_daily"]["accounting_label"] == "OFFICIAL_DAILY"
     assert snapshot["official_daily"]["latest_official_close_date"] == "2026-06-12"
     assert snapshot["official_daily"]["missing_dates"] == []
@@ -60,6 +60,7 @@ def test_snapshot_fields_identity_costs_exposure_and_contributor_scale():
     assert snapshot["strategies"][0]["cumulative_pnl"] is not None
     assert snapshot["strategies"][0]["current_drawdown"] is not None
     assert snapshot["strategies"][0]["data_status"] == "DERIVED_COMPLETE"
+    assert snapshot["strategies"][0]["data_state"] == "DERIVED_COMPLETE"
     assert snapshot["strategies"][0]["current_operational_label"] == "Derived Combined Strategy Ledger"
     assert snapshot["strategies"][0]["execution_type"] == "Derived Combined Strategy Ledger"
     assert snapshot["strategies"][0]["operational_data_source"] == "ordinary strategy operational daily ledgers"
@@ -223,12 +224,26 @@ def test_intraday_refresh_reprices_holdings_strategies_combined_and_contributors
     combined = next(row for row in second["strategies"] if row["internal_id"] == "COMBINED_PORTFOLIO")
     wq = next(row for row in second["strategies"] if row["internal_id"] == "WQ_ALPHA_018")
     assert all(row["estimated_daily_pnl"] is not None for row in ordinary)
+    assert all(row["intraday_estimated_pnl"] == row["estimated_daily_pnl"] for row in ordinary)
+    assert all(row["intraday_estimated_nav"] == pytest.approx(row["ending_nav"] + row["intraday_estimated_pnl"]) for row in ordinary)
+    assert all(row["intraday_estimate_unavailable_reason"] is None for row in ordinary)
+    assert all(row["latest_delayed_price_as_of"] == "2026-06-15T10:05:00-04:00" for row in ordinary)
+    assert all(row["price_coverage"]["status"] == "COMPLETE" for row in ordinary)
     assert combined["estimated_daily_pnl"] == pytest.approx(
         sum(row["estimated_daily_pnl"] for row in ordinary) / len(ordinary)
     )
     assert combined["estimated_strategy_nav"] == pytest.approx(combined["ending_nav"] + combined["estimated_daily_pnl"])
+    assert combined["intraday_estimated_pnl"] == pytest.approx(combined["estimated_daily_pnl"])
+    assert combined["intraday_estimated_nav"] == pytest.approx(combined["estimated_strategy_nav"])
+    assert combined["data_state"] == "DERIVED_COMPLETE"
+    assert combined["daily_pnl"] is not None
+    assert combined["cumulative_pnl"] is not None
+    assert combined["current_drawdown"] is not None
     assert wq["current_operational_status"] == "PRE_OPERATIONAL"
     assert wq["estimated_daily_pnl"] is None
+    assert wq["intraday_estimated_pnl"] is None
+    assert wq["intraday_estimated_nav"] is None
+    assert wq["intraday_estimate_unavailable_reason"] == "Pre-operational"
     visible = second["top_contributors"] + second["top_detractors"]
     denominator = max(abs(row["daily_pnl"]) for row in visible)
     assert denominator > 0
