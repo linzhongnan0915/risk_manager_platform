@@ -226,11 +226,6 @@ def main() -> int:
 
 
 def _run_browser_verification(sync_playwright, no_screenshots: bool = False) -> int:
-    artifact = json.loads((PROJECT_ROOT / "output/dashboard_artifact.json").read_text(encoding="utf-8"))
-    strategies = artifact.get("strategies", [])
-    first_allocated = next((row for row in strategies if row.get("current_weight", 0) > 0), strategies[0])
-    current_weights = {row["strategy_id"]: row.get("current_weight", 0) for row in strategies}
-
     SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
     report = {
         "url": f"{BASE_URL}/dashboard/index.html",
@@ -334,6 +329,11 @@ def _run_browser_verification(sync_playwright, no_screenshots: bool = False) -> 
             print(f"Wrote {REPORT_PATH}")
             browser.close()
             return 0 if report["passed"] else 1
+
+        artifact = json.loads((PROJECT_ROOT / "output/dashboard_artifact.json").read_text(encoding="utf-8"))
+        strategies = artifact.get("strategies", [])
+        first_allocated = next((row for row in strategies if row.get("current_weight", 0) > 0), strategies[0])
+        current_weights = {row["strategy_id"]: row.get("current_weight", 0) for row in strategies}
 
         for viewport in VIEWPORTS:
             page.set_viewport_size({"width": viewport[0], "height": viewport[1]})

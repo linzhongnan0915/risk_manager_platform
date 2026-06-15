@@ -1,105 +1,111 @@
-# Risk Manager Platform
+# Risk Manager Workstation
 
-Prototype multi-strategy portfolio risk workstation for independent risk review, allocation simulation, and decision logging. This is **not** live fund data, not authorized execution, and not a retail dashboard.
+Local release candidate for a source-backed risk management workstation. The app presents a Shadow-Live Paper Portfolio, strategy-level operating records, date-effective membership, delayed intraday estimates, and research evidence without granting brokerage authority.
 
-## Local Launch
+## Operating Model
+
+- Initial Shadow Capital: `$1,000,000`
+- Real Funded Brokerage Capital: `$0`
+- Brokerage Execution: Disabled
+- Live Brokerage Fills: None
+- Execution records: Paper Execution / Paper Fill or explicitly reconstructed paper backfill
+- Official Daily Ledger: immutable reconciled close-of-day operating record
+- Intraday Estimate: separate delayed-market-data estimate that never rewrites the official ledger
+
+This repository is not a live brokerage system, not investment advice, and not proof of funded trading.
+
+## Current Release State
+
+Canonical current counts:
+
+- ordinary active strategies: `16`
+- Combined active strategy: `1`
+- current top-level active sleeves: `17`
+- pending candidates: `1`
+- total registry entities: `18`
+
+Combined Strategy:
+
+- active top-level sleeve: `1/17 = 5.8823529%`
+- definition: a separate active strategy that equal-weights all currently active ordinary strategies
+- internal constituents: `16`
+- internal equal weight: `1/16 = 6.25%`
+- data state: `DERIVED_COMPLETE`
+- cost treatment: derived from ordinary strategy net returns; no separate Combined trade ledger; no cost double count
+
+WQ_ALPHA_018 / `#000018`:
+
+- status: `PRE_OPERATIONAL` / `APPROVED_PENDING`
+- current sleeve weight: `N/A`
+- proposed post-admission sleeve: `1/18 = 5.5555556%`
+- no current operational NAV, P&L, holdings, trades, or paper fills until canonical evidence exists
+
+## Data Sources And Boundaries
+
+- Operational data is loaded from committed canonical dashboard data under `dashboard/data/`.
+- Historical research artifacts are loaded from repository-relative canonical research files under `data/research/canonical/`.
+- Research evidence remains separate from operational records.
+- Delayed market data is sourced through `yfinance` for intraday estimates.
+- Delayed quotes may be stale; the UI labels this as a price staleness warning when the portfolio estimate updates but some quote timestamps are old.
+
+## Page Readiness
+
+READY:
+
+- Command Center
+- Strategy Monitor
+- Strategy Library & Workflow
+
+MVP_READY:
+
+- Allocation & Rebalance
+- Backtesting & Research Lab
+- Daily Risk Report
+
+IN_DEVELOPMENT:
+
+- Risk Factors & Exposure
+- Correlation & Diversification
+- Market & Macro Monitor
+
+BLOCKED:
+
+- none
+
+## Local Run
 
 ```powershell
 pip install -r requirements.txt
-python scripts/validate_deployment_artifact.py
 python scripts/run_workstation_server.py
 ```
 
-Open: `http://127.0.0.1:8765/dashboard/index.html`
+Open locally:
 
-Development / browser verification:
-
-```powershell
-pip install -r requirements-dev.txt
-playwright install chromium
-python -m pytest -q
-python scripts/verify_dashboard_browser.py --no-screenshots
-python scripts/verify_drawer_charts.py
+```text
+http://127.0.0.1:8765/dashboard/index.html
 ```
 
-## Render Deployment (manual Free Web Service)
-
-Deploy as **one Render Web Service** (Free tier) from the GitHub repo. Blueprint / `render.yaml` is optional and **not required**.
-
-| Item | Value |
-|------|-------|
-| Runtime | Python 3.12 |
-| Build command | `pip install -r requirements.txt && python scripts/validate_deployment_artifact.py` |
-| Start command | `python scripts/run_workstation_server.py --host 0.0.0.0 --port $PORT` |
-| Health check path | `/api/health` |
-| Bind address | `0.0.0.0:$PORT` (CLI); server also reads `HOST` and `PORT` env when flags omitted |
-
-The build **does not regenerate** the dashboard artifact. It validates the committed seed at `output/dashboard_artifact.json`.
-
-### Baseline artifact policy
-
-- `output/dashboard_artifact.json` is an intentional, validated deployment seed (20 strategies, literature results, chart series, portfolio return history).
-- Regenerating without ignored literature inputs can produce empty Research Lab / chart data; do not replace the seed casually in production deploys.
-- Compact JSON (`separators=(",", ":")`) is used for generation and deployment.
-- Runtime overlays (`live_overlay.json`, intraday snapshots, locks) remain gitignored.
-
-Validate locally:
-
-```powershell
-python scripts/validate_deployment_artifact.py
-```
-
-### Free-hosting / refresh limitation
-
-On Render free tier the service sleeps when idle. Intraday scheduler is **disabled by default** on demo hosting to avoid yfinance rate limits; use **Refresh Now** for optional manual proxy refresh while the service is running. Set `ENABLE_INTRADAY_SCHEDULER=1` only if you accept shared-IP rate-limit risk.
-
-Recommended Render environment variables:
-
-| Variable | Value |
-|----------|-------|
-| `PUBLIC_DEMO` | `1` |
-| `PYTHON_VERSION` | `3.12.3` |
-
-Start command (unchanged):
+The local server also accepts deployment-style host and port flags:
 
 ```bash
 python scripts/run_workstation_server.py --host 0.0.0.0 --port $PORT
 ```
 
-The UI labels demo hosting as **“Manual refresh only while service is running”** when the scheduler is off, and does not imply guaranteed 24×7 monitoring.
-
-When no valid intraday snapshot exists, the dashboard continues using the validated baseline artifact.
-
-### Prototype data disclosure
-
-- Strategy returns are literature-derived ETF-proxy backtests (`yfinance`), not boss live feeds.
-- Factor exposures use a transparent proxy model, not licensed Barra.
-- Human decision audit in this prototype is **browser localStorage only**.
-- Allocation execution remains **unauthorized**; simulation and governance gates are for review only.
-
-## APIs (same-origin)
-
-- `GET /api/health`
-- `GET /api/refresh/status`
-- `POST /api/refresh` (manual cooldown enforced)
-- `POST /api/simulate`
-- `GET /api/live-summary`
-- Static: `/dashboard/*`, `/output/dashboard_artifact.json`
-
-JSON/JS/CSS/HTML responses support `gzip` when `Accept-Encoding: gzip` is sent. Dashboard data uses `Cache-Control: no-store`.
-
-## Repository Docs
-
-- Current MVP state: `docs/PROJECT_STATE.md`
-- Dashboard artifact contract: `data/config/dashboard_artifact_contract.json`
-- Requirements traceability: `docs/REQUIREMENTS_TRACEABILITY.md`
-
-## Regenerate Artifact (local only)
+## Focused Verification
 
 ```powershell
-python scripts/generate_dashboard_artifact.py
-python scripts/compact_dashboard_artifact.py
-python scripts/validate_deployment_artifact.py
+python -m pytest tests/test_phase1_foundation.py tests/test_operational_snapshot.py tests/test_shadow_live_dashboard.py tests/test_production_operational_semantics.py tests/test_wq_alpha018_integration.py -q
+python scripts/verify_dashboard_browser.py --no-screenshots
+node --check dashboard/foundation-app.js
 ```
 
-Only commit a regenerated artifact after validation and visual/browser checks.
+## Release Docs
+
+- Local release audit: `docs/reviews/LOCAL_RELEASE_AUDIT.md`
+- Release manifest: `docs/reviews/RELEASE_MANIFEST.md`
+- Deployment checklist: `docs/DEPLOYMENT_CHECKLIST.md`
+- Release notes: `RELEASE_NOTES.md`
+
+## Repository Hygiene
+
+Generated runtime output, screenshots, logs, caches, `.env` files, and local browser artifacts are ignored. The clean release source lives in `dashboard/`, `src/`, `scripts/`, `data/config/`, `data/research/canonical/`, `docs/`, and `tests/`.

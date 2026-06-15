@@ -12,6 +12,8 @@ data/processed/*
 
 reports/generated/
 
+output/*
+!output/.gitkeep
 output/browser_verification/
 output/contract_audit/
 output/literature_strategy_backtests.json

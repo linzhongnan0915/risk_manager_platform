@@ -3,7 +3,7 @@ services:
     name: risk-manager-platform
     runtime: python
     plan: free
-    buildCommand: pip install -r requirements.txt && python scripts/validate_deployment_artifact.py
+    buildCommand: pip install -r requirements.txt
     startCommand: python scripts/run_workstation_server.py --host 0.0.0.0 --port $PORT
     healthCheckPath: /api/health
     envVars:
@@ -14,4 +14,4 @@ services:
       - key: HOST
         value: 0.0.0.0
       - key: ENABLE_INTRADAY_SCHEDULER
-        value: "1"
+        value: "0"

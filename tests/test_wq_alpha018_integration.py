@@ -54,20 +54,19 @@ def test_locked_research_evidence_and_date_effective_membership():
 
 
 def test_committed_membership_log_and_pending_target_contract():
-    output = Path("output/shadow_live")
-    membership = pd.read_csv(output / "composite_membership_log.csv")
-    targets = pd.read_csv(output / "target_position_snapshots.csv")
-    row = membership.loc[membership["strategy_added"].eq("WQ_ALPHA_018")].iloc[-1]
-    pending = targets.loc[targets["strategy_id"].eq("WQ_ALPHA_018")]
+    payload = json.loads(Path("dashboard/data/shadow_live_bundle.json").read_text(encoding="utf-8"))
+    shadow = payload["shadow_live"]
+    row = shadow["membership_timeline"][-1]
+    pending = [target for target in shadow["pending_targets"] if target["strategy_id"] == "WQ_ALPHA_018"]
     assert row["effective_date"] == WQ_ALPHA_018_EFFECTIVE_DATE
     assert row["previous_active_count"] == 16
     assert row["new_active_count"] == 17
     assert np.isclose(row["new_equal_weight"], 1 / 17)
-    assert row["live_allocation_approved"] in (False, np.bool_(False))
+    assert row["live_allocation_approved"] is False
     assert row["integration_commit"] == "6832fbe5854d5c0b6b3a47a04855f54858983db7"
-    assert not pending.empty
-    assert pending["data_status"].eq("PENDING_EXECUTION").all()
-    assert pending["signal_date"].eq("2026-06-12").all()
+    assert pending
+    assert all(target["data_status"] == "PENDING_EXECUTION" for target in pending)
+    assert all(target["signal_date"] == "2026-06-12" for target in pending)
 
 
 def test_research_bundle_ports_only_validated_strategy_and_prospective_membership():
