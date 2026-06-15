@@ -17,7 +17,7 @@ from src.reporting.strategy_research_artifacts import load_strategy_research_art
 from src.strategies.display_metadata import strategy_display_metadata
 
 
-SNAPSHOT_VERSION = "3.5.0"
+SNAPSHOT_VERSION = "3.6.0"
 REFRESH_INTERVAL_SECONDS = 300
 INITIAL_SHADOW_CAPITAL = 1_000_000.0
 TOP_LEVEL_ACTIVE_SLEEVES = 17

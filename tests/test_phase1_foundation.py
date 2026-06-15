@@ -210,3 +210,28 @@ def test_shared_kpi_cards_do_not_render_decorative_sparklines():
     assert "variant:i" not in app
     assert "Current cross-section, not a time series" in app
     assert "values?commandSpark(values,tone)" in app
+
+
+def test_strategy_detail_tabs_are_data_bound_and_gate_incomplete_wq():
+    app = (ROOT / "dashboard/foundation-app.js").read_text(encoding="utf-8")
+    css = (ROOT / "dashboard/foundation.css").read_text(encoding="utf-8")
+    for tab in ("Overview", "Performance", "Holdings", "Trades", "Risk & Evidence", "Technical Metadata"):
+        assert tab in app
+    for marker in (
+        "drawerHistory(s)",
+        "s.research_evidence?.research_series",
+        "entityHoldings(s)",
+        "state.contract.trades.filter",
+        "strategy_cost_reconciliation",
+        "admissionGatePanel(s)",
+        "g.exact_blocker",
+        "Paper fill rows",
+        "DATA PENDING: no execution rows exist for this strategy.",
+        "COMBINED_PORTFOLIO",
+        "Combined strategy membership",
+    ):
+        assert marker in app
+    assert "researchNetChart" in app
+    assert "hist.length>1" in app
+    assert "rs.net_equity?.length>1" in app
+    assert "gate-checks" in css
