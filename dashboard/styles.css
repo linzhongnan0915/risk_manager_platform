@@ -2683,6 +2683,10 @@ body { font-size: 12px; }
 .drawer-body textarea::placeholder { color: var(--subtle); }
 .drawer-body label { display: block; margin-top: 8px; color: var(--muted); font-size: 10px; }
 .ghost-button.compact { min-height: 28px; padding: 4px 10px; font-size: 11px; }
+.gate-checks { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.gate-checks span { border: 1px solid var(--line-soft); border-radius: 999px; padding: 4px 7px; font-size: 10px; color: var(--muted); }
+.gate-checks .ok { color: var(--positive); border-color: color-mix(in oklab, var(--positive) 35%, transparent); background: color-mix(in oklab, var(--positive) 10%, transparent); }
+.gate-checks .missing { color: var(--warning); border-color: color-mix(in oklab, var(--warning) 35%, transparent); background: color-mix(in oklab, var(--warning) 10%, transparent); }
 
 .cadence-select-label {
   font-size: 10px;

@@ -17,7 +17,7 @@ from src.reporting.strategy_research_artifacts import load_strategy_research_art
 from src.strategies.display_metadata import strategy_display_metadata
 
 
-SNAPSHOT_VERSION = "3.4.0"
+SNAPSHOT_VERSION = "3.5.0"
 REFRESH_INTERVAL_SECONDS = 300
 INITIAL_SHADOW_CAPITAL = 1_000_000.0
 TOP_LEVEL_ACTIVE_SLEEVES = 17
@@ -198,6 +198,78 @@ def _proposal_state(strategies: list[dict[str, Any]], portfolio: dict[str, Any],
     }
 
 
+def _wq_admission_gate(canonical: dict[str, Any]) -> dict[str, Any]:
+    """Gate WQ on canonical execution evidence only, not research validation text."""
+    strategy_id = "WQ_ALPHA_018"
+    pending = next(
+        (row for row in canonical.get("pending_membership", []) if row.get("internal_id") == strategy_id),
+        {},
+    )
+    strategy = next(
+        (row for row in canonical.get("strategies", []) if row.get("internal_id") == strategy_id),
+        {},
+    )
+    as_of_date = canonical.get("portfolio_summary", {}).get("as_of_date")
+    trades = [row for row in canonical.get("trades", []) if row.get("strategy_id") == strategy_id]
+    holdings = [row for row in canonical.get("holdings", []) if row.get("strategy_id") == strategy_id]
+    strategy_daily = [row for row in canonical.get("strategy_daily", []) if row.get("strategy_id") == strategy_id]
+    effective_from = pending.get("effective_from") or strategy.get("effective_from")
+    execution_rows = [
+        row for row in trades
+        if classify_execution_provenance(row) == "VERIFIED_SHADOW_EXECUTION"
+    ]
+    evidence = {
+        "approval_record": bool(pending or strategy.get("membership_state") == "approved_pending"),
+        "membership_effective_date": effective_from,
+        "membership_effective_reached_in_canonical": bool(effective_from and as_of_date and as_of_date >= effective_from),
+        "canonical_signal_date": strategy.get("latest_signal_date"),
+        "canonical_target_rows": 0,
+        "canonical_trade_rows": len(trades),
+        "canonical_position_rows": len(holdings),
+        "canonical_strategy_daily_rows": len(strategy_daily),
+        "verified_execution_rows": len(execution_rows),
+        "market_reference_price_source": any(
+            row.get("execution_price_source") or row.get("reference_price_source") or row.get("simulated_execution_price")
+            for row in trades
+        ),
+        "brokerage_execution": "Disabled",
+        "live_allocation_approved": bool(strategy.get("live_allocation_approved")),
+        "execution_enabled": bool(strategy.get("execution_enabled")),
+    }
+    blockers = []
+    if not evidence["membership_effective_reached_in_canonical"]:
+        blockers.append(
+            f"Membership effective date {effective_from or 'N/A'} is after canonical portfolio as-of {as_of_date or 'N/A'}."
+        )
+    if not evidence["canonical_signal_date"]:
+        blockers.append("No canonical WQ signal date is present.")
+    if evidence["canonical_target_rows"] == 0:
+        blockers.append("No canonical WQ target-position artifact is present.")
+    if evidence["canonical_trade_rows"] == 0:
+        blockers.append("No canonical WQ Paper Execution / Paper Fill rows are present.")
+    if evidence["canonical_position_rows"] == 0:
+        blockers.append("No canonical WQ position rows are present.")
+    if evidence["verified_execution_rows"] == 0:
+        blockers.append("No WQ record satisfies VERIFIED_SHADOW_EXECUTION provenance.")
+    admitted = not blockers
+    return {
+        "strategy_id": strategy_id,
+        "status": "ADMITTED" if admitted else "APPROVED_PENDING",
+        "current_operational_status": "VERIFIED_SHADOW_EXECUTION" if admitted else "PRE_OPERATIONAL",
+        "admitted_to_combined": admitted,
+        "combined_rebalance_allowed": admitted,
+        "current_executed_count": canonical.get("portfolio_summary", {}).get("current_n"),
+        "approved_pending_count": sum(
+            1 for row in canonical.get("strategies", []) if row.get("membership_state") == "approved_pending"
+        ),
+        "combined_constituents": canonical.get("portfolio_summary", {}).get("current_underlying_n"),
+        "required_provenance_state": "VERIFIED_SHADOW_EXECUTION",
+        "evidence": evidence,
+        "blockers": blockers,
+        "exact_blocker": " | ".join(blockers) if blockers else None,
+    }
+
+
 def build_operational_snapshot(
     canonical: dict[str, Any],
     *,
@@ -275,6 +347,7 @@ def build_operational_snapshot(
         ),
     }
     as_of_date = canonical["portfolio_summary"].get("as_of_date")
+    wq_gate = _wq_admission_gate(canonical)
     membership_effective_by_id: dict[str, str] = {}
     for state in canonical.get("membership_timeline") or []:
         for strategy_id in state.get("member_internal_ids") or []:
@@ -317,8 +390,7 @@ def build_operational_snapshot(
             current_operational_status = strategy_history[-1]["execution_provenance"]
         else:
             current_operational_status = "PENDING_EXECUTION"
-        strategies.append(
-            {
+        strategy_record = {
                 **deepcopy(source),
                 **metadata_by_id[internal_id],
                 "sleeve_weight": source.get("current_weight"),
@@ -371,7 +443,10 @@ def build_operational_snapshot(
                 "intraday_estimated_pnl": strategy_intraday.get(internal_id),
                 "research_evidence": deepcopy(research_by_id.get(internal_id)),
             }
-        )
+        if internal_id == wq_gate["strategy_id"]:
+            strategy_record["admission_gate"] = deepcopy(wq_gate)
+            strategy_record["exact_blocker"] = wq_gate["exact_blocker"]
+        strategies.append(strategy_record)
         strategies[-1]["max_drawdown"] = _max_drawdown(
             [{"current_drawdown": row.get("current_drawdown")} for row in strategy_history]
         )
@@ -528,6 +603,7 @@ def build_operational_snapshot(
                 for state in sorted(PROVENANCE_STATES)
             },
         },
+        "wq_admission_gate": wq_gate,
         "portfolio_dates": portfolio_dates,
         "capital_reconciliation": {
             "initial_shadow_capital": INITIAL_SHADOW_CAPITAL,

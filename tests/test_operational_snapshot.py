@@ -41,7 +41,7 @@ def _digest(path: Path) -> str:
 def test_snapshot_fields_identity_costs_exposure_and_contributor_scale():
     canonical = _canonical()
     snapshot = build_operational_snapshot(canonical, generated_at="2026-06-14T12:00:00+00:00")
-    assert snapshot["snapshot_version"] == "3.4.0"
+    assert snapshot["snapshot_version"] == "3.5.0"
     assert snapshot["official_daily"]["accounting_label"] == "OFFICIAL_DAILY"
     assert snapshot["intraday_estimate"]["written_to_official_ledger"] is False
     assert snapshot["strategies"][0]["display_id"] == "#COMBINED"
@@ -263,3 +263,28 @@ def test_portfolio_start_dates_are_derived_and_accounting_is_unchanged():
     assert snapshot["portfolio_summary"]["verified_shadow_start_label"] == "Not Yet Established"
     assert snapshot["capital_reconciliation"]["starting_capital_per_sleeve"] == pytest.approx(1_000_000 / 17)
     assert snapshot["cost_reconciliation"]["portfolio_daily_total"] == pytest.approx(666.2656485968413)
+
+
+def test_wq_admission_requires_canonical_execution_evidence_and_keeps_combined_n16():
+    snapshot = build_operational_snapshot(_canonical())
+    gate = snapshot["wq_admission_gate"]
+    wq = next(row for row in snapshot["strategies"] if row["internal_id"] == "WQ_ALPHA_018")
+    combined = next(row for row in snapshot["strategies"] if row["internal_id"] == "COMBINED_PORTFOLIO")
+
+    assert gate["status"] == "APPROVED_PENDING"
+    assert gate["current_operational_status"] == "PRE_OPERATIONAL"
+    assert gate["admitted_to_combined"] is False
+    assert gate["combined_rebalance_allowed"] is False
+    assert gate["current_executed_count"] == 17
+    assert gate["approved_pending_count"] == 1
+    assert gate["combined_constituents"] == 16
+    assert gate["evidence"]["approval_record"] is True
+    assert gate["evidence"]["canonical_trade_rows"] == 0
+    assert gate["evidence"]["canonical_position_rows"] == 0
+    assert gate["evidence"]["verified_execution_rows"] == 0
+    assert "No canonical WQ Paper Execution / Paper Fill rows are present." in gate["blockers"]
+    assert wq["admission_gate"]["exact_blocker"] == gate["exact_blocker"]
+    assert wq["current_operational_status"] == "PRE_OPERATIONAL"
+    assert wq["daily_pnl"] is None
+    assert wq["ending_nav"] is None
+    assert combined["constituent_count"] == 16
