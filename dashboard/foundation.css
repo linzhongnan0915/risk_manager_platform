@@ -55,6 +55,7 @@ button:focus-visible,.nav-button:focus-visible,.workflow-tabs button:focus-visib
 .command-center .metric-value{font-size:21px;letter-spacing:-.025em;text-shadow:0 0 14px currentColor}
 .command-center .metric-detail{color:#91a7a9;font-size:8px}
 .command-center .sparkline{height:30px;filter:drop-shadow(0 0 2px currentColor)}
+.workflow-node-grid{display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:5px;padding:6px}.workflow-node{min-height:84px;display:grid;align-content:start;gap:4px;padding:7px;border:1px solid var(--soft);background:#071619}.workflow-node span{color:var(--amber);font-size:7px}.workflow-node strong{color:var(--text);font-size:9px;text-transform:uppercase}.workflow-node b{color:var(--cyan);font-size:15px}.workflow-node em{color:var(--muted);font-size:7px;font-style:normal;line-height:1.35}
 .command-center .spark-stroke{stroke-width:2.5}
 .command-center .spark-fill{opacity:.17}
 

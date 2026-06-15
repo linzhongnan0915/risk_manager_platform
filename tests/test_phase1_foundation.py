@@ -235,3 +235,25 @@ def test_strategy_detail_tabs_are_data_bound_and_gate_incomplete_wq():
     assert "hist.length>1" in app
     assert "rs.net_equity?.length>1" in app
     assert "gate-checks" in css
+
+
+def test_strategy_library_workflow_page_is_data_bound():
+    app = (ROOT / "dashboard/foundation-app.js").read_text(encoding="utf-8")
+    css = (ROOT / "dashboard/foundation.css").read_text(encoding="utf-8")
+    for marker in (
+        "function workflowNodes(c)",
+        "Data Inputs",
+        "Research Artifacts",
+        "Paper Execution",
+        "Holdings Ledger",
+        "Combined Strategy",
+        "c.wq_admission_gate",
+        "prov.trade_record_counts",
+        "lifecycleStage(s)",
+        "lifecycleNextAction(s)",
+        "Strategy lifecycle registry",
+        "Verified Shadow Start",
+        "combined_rebalance_allowed",
+    ):
+        assert marker in app
+    assert "workflow-node-grid" in css
