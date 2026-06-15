@@ -263,6 +263,77 @@ def _run_browser_verification(sync_playwright, no_screenshots: bool = False) -> 
         page.on("response", capture_bad_response)
         page.goto(report["url"], wait_until="load", timeout=120000)
         page.wait_for_timeout(1500)
+        for _ in range(20):
+            if page.locator(".workflow-tabs").count() > 0 or page.locator("button[data-tab]").count() > 0:
+                break
+            page.wait_for_timeout(500)
+
+        if page.locator(".workflow-tabs").count() > 0:
+            workflow_tabs = [
+                ("Portfolio Command Center", "1. Portfolio Command Center"),
+                ("Strategy Monitor", "2. Strategy Monitor"),
+                ("Allocation & Rebalance", "3. Allocation & Rebalance"),
+                ("Risk Factors & Exposure", "4. Risk Factors & Exposure"),
+                ("Correlation & Diversification", "5. Correlation & Diversification"),
+                ("Market & Macro Monitor", "6. Market & Macro Monitor"),
+                ("Backtesting & Research Lab", "7. Backtesting & Research Lab"),
+                ("Strategy Library & Workflow", "8. Strategy Library & Workflow"),
+                ("Daily Risk Report", "9. Daily Risk Report"),
+            ]
+            for viewport in VIEWPORTS:
+                page.set_viewport_size({"width": viewport[0], "height": viewport[1]})
+                for index, (tab, button_name) in enumerate(workflow_tabs, start=1):
+                    page.get_by_role("button", name=button_name, exact=True).click()
+                    page.wait_for_timeout(400)
+                    body_text = page.locator("body").inner_text()
+                    report["tabs"].append({"tab": tab, "loaded": tab in body_text, "viewport": f"{viewport[0]}x{viewport[1]}"})
+                    report["geometry_checks"][f"{viewport[0]}x{viewport[1]}::{tab}"] = {
+                        "page_not_horizontally_overflowing": page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1"),
+                        "main_stage_present": page.locator(".main-stage").count() == 1,
+                        "no_release_safety_panel": page.locator(".release-safety-panel").count() == 0,
+                    }
+                    if not no_screenshots:
+                        slug = f"{viewport[0]}x{viewport[1]}_{index:02d}_{_slug(tab)}"
+                        shot = SCREENSHOT_DIR / f"{slug}.png"
+                        page.screenshot(path=str(shot), full_page=False)
+                        report["screenshots"].append(str(shot.relative_to(PROJECT_ROOT)))
+
+            page.set_viewport_size({"width": 1440, "height": 900})
+            page.get_by_role("button", name="2. Strategy Monitor", exact=True).click()
+            page.wait_for_timeout(500)
+            report["checks"]["final_counts_visible"] = (
+                "CURRENT TOP-LEVEL ACTIVE" in page.locator("body").inner_text()
+                and "16 ordinary + Combined" in page.locator("body").inner_text()
+            )
+            page.locator('[data-view-id="COMBINED_PORTFOLIO"]').click()
+            page.wait_for_timeout(400)
+            drawer_text = page.locator("#detailDrawer").inner_text()
+            report["checks"]["combined_drawer_derived"] = (
+                ("DERIVED_COMPLETE" in drawer_text.upper() or "DERIVED COMBINED STRATEGY LEDGER" in drawer_text.upper())
+                and "CURRENT CONSTITUENTS" in drawer_text
+                and "16" in drawer_text
+            )
+            page.get_by_role("button", name="Close strategy detail", exact=True).click()
+            page.wait_for_timeout(200)
+            page.locator('[data-view-id="WQ_ALPHA_018"]').click()
+            page.wait_for_timeout(400)
+            wq_text = page.locator("#detailDrawer").inner_text()
+            report["checks"]["wq_pending_blocker"] = (
+                "PRE OPERATIONAL" in wq_text.upper()
+                and "No canonical WQ signal date is present" in wq_text
+                and "OPERATIONAL NAV\nUnavailable" in wq_text
+            )
+            report["checks"]["no_console_errors"] = len(report["console_errors"]) == 0
+            geometry_pass = all(all(values.values()) for values in report["geometry_checks"].values())
+            report["checks"]["geometry_pass"] = geometry_pass
+            unique_tabs = {entry["tab"] for entry in report["tabs"]}
+            report["passed"] = all(report["checks"].values()) and len(unique_tabs) == 9 and geometry_pass
+            REPORT_PATH.write_text(json.dumps(report, indent=2), encoding="utf-8")
+            print(json.dumps({"checks": report["checks"], "api_checks": report["api_checks"], "geometry_pass": geometry_pass}, indent=2))
+            print(f"Console errors: {len(report['console_errors'])}")
+            print(f"Wrote {REPORT_PATH}")
+            browser.close()
+            return 0 if report["passed"] else 1
 
         for viewport in VIEWPORTS:
             page.set_viewport_size({"width": viewport[0], "height": viewport[1]})

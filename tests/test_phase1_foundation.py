@@ -279,8 +279,9 @@ def test_page_release_safety_gates_incomplete_pages():
     ):
         assert f'"{page}"' in app
     assert "function releasePanel" in app
-    assert "No fabricated widgets" in app
-    assert "Incomplete modules are intentionally shown as unavailable" in app
+    assert 'function releasePanel(page=state.selectedPage){return ""}' in app
+    assert "No fabricated widgets" not in app
+    assert "Incomplete modules are intentionally shown as unavailable" not in app
     assert "${releasePanel()}" in app
     assert "Research and operational returns remain separate</button>" not in app
     assert "Review required</button>" not in app

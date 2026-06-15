@@ -893,7 +893,11 @@ def load_or_build_operational_snapshot(root: Path) -> dict[str, Any]:
     paths = _paths(root)
     if paths["snapshot"].exists():
         existing = _read_json(paths["snapshot"], {})
-        if existing.get("snapshot_version") == SNAPSHOT_VERSION:
+        if (
+            existing.get("snapshot_version") == SNAPSHOT_VERSION
+            and existing.get("capital_reconciliation")
+            and (not _research_mapping_available(root) or _snapshot_research_evidence(existing))
+        ):
             return existing
     canonical = _read_json(paths["canonical"], {})
     source = _read_json(paths["source_bundle"], {}).get("shadow_live", {})
@@ -906,6 +910,18 @@ def load_or_build_operational_snapshot(root: Path) -> dict[str, Any]:
     )
     _atomic_write_json(paths["snapshot"], snapshot)
     return snapshot
+
+
+def _research_mapping_available(root: Path) -> bool:
+    return (root / "data/config/strategy_research_mapping.json").exists()
+
+
+def _snapshot_research_evidence(snapshot: dict[str, Any]) -> dict[str, Any]:
+    return {
+        row["internal_id"]: row["research_evidence"]
+        for row in snapshot.get("strategies", [])
+        if row.get("internal_id") and row.get("research_evidence")
+    }
 
 
 def refresh_operational_snapshot(
@@ -984,13 +1000,12 @@ def refresh_operational_snapshot(
                     "next_refresh": (now + timedelta(seconds=REFRESH_INTERVAL_SECONDS)).isoformat(),
                 },
             }
-            research = load_strategy_research_artifacts(root, canonical["strategies"])
             snapshot = build_operational_snapshot(
                 canonical,
                 intraday=intraday,
                 decisions=read_decisions(root),
                 operational_pricing_universe_size=source.get("operational_pricing_universe_size"),
-                strategy_research_details=research,
+                strategy_research_details=_snapshot_research_evidence(prior),
                 refresh_status="SUCCESS" if freshness == "DELAYED" else "STALE",
             )
             _atomic_write_json(paths["snapshot"], snapshot)
@@ -1073,7 +1088,6 @@ def persist_decision(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     _atomic_write_json(_paths(root)["decisions"], decisions)
     prior = load_or_build_operational_snapshot(root)
     source = _read_json(_paths(root)["source_bundle"], {}).get("shadow_live", {})
-    research = load_strategy_research_artifacts(root, canonical["strategies"])
     snapshot = build_operational_snapshot(
         canonical,
         intraday={
@@ -1099,7 +1113,7 @@ def persist_decision(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
         } if prior.get("intraday_estimate", {}).get("provider") else None,
         decisions=decisions,
         operational_pricing_universe_size=source.get("operational_pricing_universe_size"),
-        strategy_research_details=research,
+        strategy_research_details=_snapshot_research_evidence(prior),
         refresh_status="DECISION_RECORDED",
     )
     _atomic_write_json(_paths(root)["snapshot"], snapshot)
