@@ -34,9 +34,9 @@ const UI = (() => {
     </svg>`;
   };
 
-  const MetricCard = ({ label, value, detail = "", tone = "info", variant = 0, status = "" }) => `
+  const MetricCard = ({ label, value, detail = "", tone = "info", status = "", values = null }) => `
     <article class="metric-card"><div class="metric-head"><span class="metric-label">${escapeHtml(label)}</span>${status ? `<b class="metric-status tone-${escapeHtml(tone)}">${escapeHtml(status)}</b>` : ""}</div>
-      <div class="metric-main"><strong class="metric-value tone-${escapeHtml(tone)}">${escapeHtml(value)}</strong>${spark(tone, variant)}</div><span class="metric-detail">${escapeHtml(detail)}</span></article>`;
+      <div class="metric-main"><strong class="metric-value tone-${escapeHtml(tone)}">${escapeHtml(value)}</strong>${Array.isArray(values) && values.length > 1 ? spark(tone, 0) : ""}</div><span class="metric-detail">${escapeHtml(detail)}</span></article>`;
 
   const AlertBanner = ({ title, message }) => `
     <section class="alert-banner" role="status">${StatusBadge({ label: title, tone: "warning", dot: true })}<p>${escapeHtml(message)}</p><span class="alert-action">Human review required</span></section>`;

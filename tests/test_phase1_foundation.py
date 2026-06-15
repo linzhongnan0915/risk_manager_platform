@@ -198,3 +198,12 @@ def test_strategy_monitor_dense_registry_filters_drawer_and_refresh_state():
     assert "Reference / Execution Price" in app
     assert "costValue(t.total_cost)" in app
     assert "state.drawerTab" in app
+
+
+def test_shared_kpi_cards_do_not_render_decorative_sparklines():
+    app = (ROOT / "dashboard/foundation-app.js").read_text(encoding="utf-8")
+    components = (ROOT / "dashboard/foundation-components.js").read_text(encoding="utf-8")
+    assert "Array.isArray(values) && values.length > 1 ? spark" in components
+    assert "variant:i" not in app
+    assert "Current cross-section, not a time series" in app
+    assert "values?commandSpark(values,tone)" in app
