@@ -17,10 +17,12 @@ from src.reporting.strategy_research_artifacts import load_strategy_research_art
 from src.strategies.display_metadata import strategy_display_metadata
 
 
-SNAPSHOT_VERSION = "3.6.1"
+SNAPSHOT_VERSION = "3.6.2"
 REFRESH_INTERVAL_SECONDS = 300
 INITIAL_SHADOW_CAPITAL = 1_000_000.0
-TOP_LEVEL_ACTIVE_SLEEVES = 18
+EXPECTED_ORDINARY_ACTIVE_SLEEVES = 17
+TOP_LEVEL_ACTIVE_SLEEVES = 17
+PENDING_POST_ADMISSION_SLEEVES = 19
 INITIAL_SLEEVE_CAPITAL = INITIAL_SHADOW_CAPITAL / TOP_LEVEL_ACTIVE_SLEEVES
 PROVENANCE_STATES = {
     "VERIFIED_SHADOW_EXECUTION",
@@ -132,7 +134,7 @@ def _correct_strategy_history(rows: list[dict[str, Any]]) -> list[dict[str, Any]
         nav = beginning + daily_pnl
         peak = max(peak, nav)
         row.update({
-            "capital_basis": "TOP_LEVEL_18_SLEEVE_ANALYTICS_CORRECTION",
+            "capital_basis": "TOP_LEVEL_17_AVAILABLE_LEDGER_ANALYTICS",
             "beginning_sleeve_nav": beginning,
             "ending_sleeve_nav": nav,
             "daily_pnl": daily_pnl,
@@ -187,7 +189,7 @@ def _combined_strategy_history(
                 "record_label": "DERIVED_FROM_ORDINARY_OPERATIONAL_LEDGERS",
                 "execution_provenance": provenance,
                 "execution_provenance_label": PROVENANCE_LABELS[provenance],
-                "capital_basis": "TOP_LEVEL_18_DERIVED_COMBINED_OPERATIONAL_LEDGER",
+                "capital_basis": "TOP_LEVEL_17_AVAILABLE_LEDGER_DERIVED_COMBINED_OPERATIONAL_LEDGER",
                 "beginning_sleeve_nav": beginning,
                 "ending_sleeve_nav": nav,
                 "gross_return": net_return,
@@ -204,6 +206,102 @@ def _combined_strategy_history(
             }
         )
     return derived
+
+
+def _entity_inventory(
+    strategies: list[dict[str, Any]],
+    history_by_id: dict[str, list[dict[str, Any]]],
+    trade_by_id: dict[str, list[dict[str, Any]]],
+    holding_by_id: dict[str, list[dict[str, Any]]],
+) -> dict[str, Any]:
+    expected_slots = [f"#{index:06d}" for index in range(1, EXPECTED_ORDINARY_ACTIVE_SLEEVES + 1)]
+    by_display = {row.get("display_id"): row for row in strategies}
+    entities: list[dict[str, Any]] = []
+    missing: list[dict[str, Any]] = []
+    for display_id in expected_slots:
+        row = by_display.get(display_id)
+        if not row:
+            blocker = (
+                f"{display_id} has no ordinary strategy entity in the current canonical registry. "
+                "The configured/successful signal count of 17 is explained by WQ_ALPHA_018 pending targets, "
+                "not by a 17th ordinary operational ledger."
+            )
+            missing_row = {
+                "display_id": display_id,
+                "internal_id": None,
+                "strategy_name": None,
+                "entity_type": "ORDINARY_STRATEGY",
+                "current_operational_status": "ORDINARY_APPROVED_BUT_OPERATIONAL_LEDGER_MISSING",
+                "has_operational_daily_ledger": False,
+                "has_trade_rows": False,
+                "has_holdings_position_rows": False,
+                "has_research_artifacts": False,
+                "effective_date": None,
+                "blocker": blocker,
+            }
+            entities.append(missing_row)
+            missing.append(missing_row)
+            continue
+        strategy_id = row["internal_id"]
+        entities.append({
+            "display_id": display_id,
+            "internal_id": strategy_id,
+            "strategy_name": row.get("display_name") or row.get("name"),
+            "entity_type": "ORDINARY_STRATEGY",
+            "current_operational_status": row.get("current_operational_status"),
+            "has_operational_daily_ledger": bool(history_by_id.get(strategy_id)),
+            "has_trade_rows": bool(trade_by_id.get(strategy_id)),
+            "has_holdings_position_rows": bool(holding_by_id.get(strategy_id)),
+            "has_research_artifacts": bool(row.get("research_evidence")),
+            "effective_date": row.get("strategy_effective_date"),
+            "blocker": None if history_by_id.get(strategy_id) else "No operational daily ledger rows are present.",
+        })
+    combined = next((row for row in strategies if row["internal_id"] == "COMBINED_PORTFOLIO"), None)
+    if combined:
+        entities.append({
+            "display_id": combined["display_id"],
+            "internal_id": combined["internal_id"],
+            "strategy_name": combined.get("display_name") or combined.get("name"),
+            "entity_type": "COMBINED_STRATEGY",
+            "current_operational_status": combined.get("current_operational_status"),
+            "has_operational_daily_ledger": bool(history_by_id.get(combined["internal_id"])),
+            "has_trade_rows": bool(trade_by_id.get(combined["internal_id"])),
+            "has_holdings_position_rows": bool(holding_by_id.get(combined["internal_id"])),
+            "has_research_artifacts": bool(combined.get("research_evidence")),
+            "effective_date": combined.get("strategy_effective_date"),
+            "blocker": combined.get("cost_treatment"),
+        })
+    for row in strategies:
+        if row.get("membership_state") != "approved_pending":
+            continue
+        strategy_id = row["internal_id"]
+        entities.append({
+            "display_id": row["display_id"],
+            "internal_id": strategy_id,
+            "strategy_name": row.get("display_name") or row.get("name"),
+            "entity_type": "PENDING_CANDIDATE",
+            "current_operational_status": row.get("current_operational_status"),
+            "has_operational_daily_ledger": bool(history_by_id.get(strategy_id)),
+            "has_trade_rows": bool(trade_by_id.get(strategy_id)),
+            "has_holdings_position_rows": bool(holding_by_id.get(strategy_id)),
+            "has_research_artifacts": bool(row.get("research_evidence")),
+            "effective_date": row.get("strategy_effective_date"),
+            "blocker": row.get("exact_blocker"),
+        })
+    ordinary_with_ledger = [
+        row for row in entities
+        if row["entity_type"] == "ORDINARY_STRATEGY" and row["has_operational_daily_ledger"]
+    ]
+    return {
+        "entities": entities,
+        "ordinary_entities": len(expected_slots),
+        "ordinary_operational_ledgers": len(ordinary_with_ledger),
+        "combined": 1 if combined else 0,
+        "pending_candidates": sum(row["entity_type"] == "PENDING_CANDIDATE" for row in entities),
+        "total_registry_entities": len(entities),
+        "missing_ordinary_ledger": missing,
+        "status": "PASS" if not missing else "FAIL_WITH_DATA_BLOCKER",
+    }
 
 
 def _last_rebalance(strategy_id: str, trades: list[dict[str, Any]], first_record_date: str | None) -> str | None:
@@ -528,7 +626,7 @@ def build_operational_snapshot(
         if internal_id == wq_gate["strategy_id"]:
             strategy_record["admission_gate"] = deepcopy(wq_gate)
             strategy_record["exact_blocker"] = wq_gate["exact_blocker"]
-            strategy_record["proposed_post_admission_sleeve_weight"] = 1 / 19
+            strategy_record["proposed_post_admission_sleeve_weight"] = 1 / PENDING_POST_ADMISSION_SLEEVES
         strategies.append(strategy_record)
         strategies[-1]["max_drawdown"] = _max_drawdown(
             [{"current_drawdown": row.get("current_drawdown")} for row in strategy_history]
@@ -541,6 +639,7 @@ def build_operational_snapshot(
         if not effective_by_id.get(row["strategy_id"])
         or row.get("date") >= effective_by_id[row["strategy_id"]]
     ]
+    entity_inventory = _entity_inventory(strategies, history_by_id, trade_by_id, holding_by_id)
     latest = portfolio_daily[-1] if portfolio_daily else {}
     official = {
         "accounting_label": "OFFICIAL_DAILY",
@@ -696,10 +795,15 @@ def build_operational_snapshot(
             "combined_internal_constituents": len(combined_member_ids),
             "combined_internal_weight": 1 / len(combined_member_ids) if combined_member_ids else None,
             "combined_starting_capital": INITIAL_SLEEVE_CAPITAL,
+            "expected_ordinary_active_sleeves": EXPECTED_ORDINARY_ACTIVE_SLEEVES,
+            "ordinary_operational_ledgers": entity_inventory["ordinary_operational_ledgers"],
+            "pending_post_admission_sleeves": PENDING_POST_ADMISSION_SLEEVES,
+            "pending_post_admission_sleeve_weight": 1 / PENDING_POST_ADMISSION_SLEEVES,
             "portfolio_ending_nav": official["nav"],
             "portfolio_residual": None,
-            "basis": "Top-level strategy analytics use 18 current top-level sleeves. Combined is derived from ordinary operational net-return ledgers without a separate trade ledger.",
+            "basis": "Top-level strategy analytics use the 17 currently evidenced top-level ledgers: 16 ordinary operational ledgers plus Combined. #000017 ordinary ledger is missing; WQ_ALPHA_018 remains pending #000018.",
         },
+        "strategy_entity_inventory": entity_inventory,
         "strategy_cost_reconciliation": strategy_cost_reconciliation,
         "operational_status": deepcopy(canonical["operational_status"]),
         "pending_membership": deepcopy(canonical["pending_membership"][0]) if canonical["pending_membership"] else None,
