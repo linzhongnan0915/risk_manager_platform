@@ -41,7 +41,7 @@ def _digest(path: Path) -> str:
 def test_snapshot_fields_identity_costs_exposure_and_contributor_scale():
     canonical = _canonical()
     snapshot = build_operational_snapshot(canonical, generated_at="2026-06-14T12:00:00+00:00")
-    assert snapshot["snapshot_version"] == "3.6.3"
+    assert snapshot["snapshot_version"] == "3.6.4"
     assert snapshot["official_daily"]["accounting_label"] == "OFFICIAL_DAILY"
     assert snapshot["intraday_estimate"]["written_to_official_ledger"] is False
     assert snapshot["strategies"][0]["display_id"] == "#COMBINED"
@@ -53,7 +53,15 @@ def test_snapshot_fields_identity_costs_exposure_and_contributor_scale():
     assert snapshot["strategies"][0]["constituent_count"] == 16
     assert snapshot["strategies"][0]["constituent_equal_weight"] == pytest.approx(1 / 16)
     assert snapshot["strategies"][0]["daily_pnl"] is not None
-    assert snapshot["strategies"][0]["data_status"] == "DERIVED_OPERATIONAL_LEDGER"
+    assert snapshot["strategies"][0]["cumulative_pnl"] is not None
+    assert snapshot["strategies"][0]["current_drawdown"] is not None
+    assert snapshot["strategies"][0]["data_status"] == "DERIVED_COMPLETE"
+    assert snapshot["strategies"][0]["current_operational_label"] == "Derived Combined Strategy Ledger"
+    assert snapshot["strategies"][0]["execution_type"] == "Derived Combined Strategy Ledger"
+    assert snapshot["strategies"][0]["operational_data_source"] == "ordinary strategy operational daily ledgers"
+    assert snapshot["strategies"][0]["separate_combined_trade_ledger"] is None
+    assert snapshot["strategies"][0]["separate_combined_paper_fills"] is False
+    assert snapshot["strategies"][0]["cost_double_count"] is False
     assert snapshot["strategies"][0]["cumulative_cost"] is None
     assert snapshot["strategies"][1]["display_name"] == "Relative Strength 12-1"
     assert snapshot["strategies"][1]["last_rebalance"] == "2026-06-10"

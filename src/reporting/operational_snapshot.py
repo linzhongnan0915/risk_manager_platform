@@ -17,7 +17,7 @@ from src.reporting.strategy_research_artifacts import load_strategy_research_art
 from src.strategies.display_metadata import strategy_display_metadata
 
 
-SNAPSHOT_VERSION = "3.6.3"
+SNAPSHOT_VERSION = "3.6.4"
 REFRESH_INTERVAL_SECONDS = 300
 INITIAL_SHADOW_CAPITAL = 1_000_000.0
 EXPECTED_ORDINARY_ACTIVE_SLEEVES = 16
@@ -597,7 +597,14 @@ def build_operational_snapshot(
         if internal_id == "COMBINED_PORTFOLIO" and strategy_history:
             strategy_record.update(
                 {
-                    "data_status": "DERIVED_OPERATIONAL_LEDGER",
+                    "data_status": "DERIVED_COMPLETE",
+                    "current_operational_status": "RECONSTRUCTED_PAPER_BACKFILL",
+                    "current_operational_label": "Derived Combined Strategy Ledger",
+                    "operational_data_source": "ordinary strategy operational daily ledgers",
+                    "execution_type": "Derived Combined Strategy Ledger",
+                    "separate_combined_trade_ledger": None,
+                    "separate_combined_paper_fills": False,
+                    "cost_double_count": False,
                     "daily_cost": None,
                     "cumulative_cost": None,
                     "cost_treatment": strategy_history[-1].get("cost_treatment"),

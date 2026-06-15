@@ -45,5 +45,11 @@ def test_dashboard_foundation_uses_canonical_operational_contract():
         "Simulated, no live fill",
         "Approved membership",
         "Unavailable",
+        "DERIVED_COMPLETE",
+        "Derived Combined Strategy Ledger",
+        "Derived from ordinary strategy net-return ledgers",
+        "post-admission proposal",
+        "Current active capital remains 17 sleeves at 5.88%",
+        "5.56% is only the post-admission proposal",
     ):
         assert marker in app
