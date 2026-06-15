@@ -51,5 +51,11 @@ def test_dashboard_foundation_uses_canonical_operational_contract():
         "post-admission proposal",
         "Current active capital remains 17 sleeves at 5.88%",
         "5.56% is only the post-admission proposal",
+        "Intraday Estimated NAV",
+        "Intraday Estimated P&L",
+        "Latest Delayed Price As-Of",
+        "Last Official Close",
+        "Estimated Contribution",
+        "Not Official Ledger",
     ):
         assert marker in app

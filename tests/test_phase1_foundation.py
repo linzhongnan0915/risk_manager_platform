@@ -147,15 +147,17 @@ def test_command_center_uses_operational_snapshot_polling_without_full_reload():
     index = (ROOT / "dashboard/index.html").read_text(encoding="utf-8")
     app = (ROOT / "dashboard/foundation-app.js").read_text(encoding="utf-8")
     server = (ROOT / "scripts/run_workstation_server.py").read_text(encoding="utf-8")
-    assert 'fetch("/api/operational-snapshot"' in app
-    assert 'fetch("/api/refresh"' in app
+    assert "fetch(`/api/operational-snapshot?ts=${Date.now()}`" in app
+    assert "fetch(`/api/refresh?ts=${Date.now()}`" in app
     assert 'fetch("/api/decisions"' in app
     assert "setInterval(()=>refreshOperational(false),POLL_INTERVAL_MS)" in app
     assert "window.__COMMAND_POLL_INTERVAL_MS||300000" in app
     assert "location.reload" not in app
     assert 'data-decision-action="APPROVE"' in app
     assert 'data-contributor-id="' in app
-    assert "Math.abs(r.daily_pnl)/max*100" in app
+    assert "Math.abs(r[basis])/max*100" in app
+    assert "/api/operational-snapshot?ts=" in app
+    assert '"Cache-Control":"no-store"' in app
     for blocked in ("sec.gov", "/api/live-summary", "dashboard_artifact.json", "news"):
         assert blocked not in app.lower()
         assert blocked not in index.lower()
@@ -184,7 +186,7 @@ def test_strategy_monitor_dense_registry_filters_drawer_and_refresh_state():
         "Technical Metadata",
     ):
         assert required in app
-    assert 'fetch("/api/refresh",{method:"POST"' in app
+    assert "fetch(`/api/refresh?ts=${Date.now()}`" in app
     assert 'trigger:manual?"manual":"automatic_poll"' in app
     assert "location.reload" not in app
     assert ".monitor-table th{position:sticky" in css

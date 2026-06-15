@@ -17,7 +17,7 @@ from src.reporting.strategy_research_artifacts import load_strategy_research_art
 from src.strategies.display_metadata import strategy_display_metadata
 
 
-SNAPSHOT_VERSION = "3.6.4"
+SNAPSHOT_VERSION = "3.6.5"
 REFRESH_INTERVAL_SECONDS = 300
 INITIAL_SHADOW_CAPITAL = 1_000_000.0
 EXPECTED_ORDINARY_ACTIVE_SLEEVES = 16
@@ -298,19 +298,21 @@ def _last_rebalance(strategy_id: str, trades: list[dict[str, Any]], first_record
 
 
 def _official_contributors(strategies: list[dict[str, Any]], limit: int = 4) -> tuple[list[dict], list[dict]]:
-    available = [row for row in strategies if row.get("daily_pnl") is not None]
-    winners = sorted(available, key=lambda row: row["daily_pnl"], reverse=True)[:limit]
-    losers = sorted(available, key=lambda row: row["daily_pnl"])[:limit]
+    value_key = "estimated_daily_pnl" if any(row.get("estimated_daily_pnl") is not None for row in strategies) else "daily_pnl"
+    available = [row for row in strategies if row.get(value_key) is not None]
+    winners = sorted(available, key=lambda row: row[value_key], reverse=True)[:limit]
+    losers = sorted(available, key=lambda row: row[value_key])[:limit]
     displayed = winners + losers
-    denominator = max((abs(float(row["daily_pnl"])) for row in displayed), default=0.0)
+    denominator = max((abs(float(row[value_key])) for row in displayed), default=0.0)
 
     def enrich(row: dict[str, Any]) -> dict[str, Any]:
-        value = float(row["daily_pnl"])
+        value = float(row[value_key])
         return {
             "internal_id": row["internal_id"],
             "display_id": row["display_id"],
             "display_name": row["display_name"],
             "daily_pnl": value,
+            "contribution_basis": "INTRADAY_ESTIMATE" if value_key == "estimated_daily_pnl" else "OFFICIAL_DAILY",
             "bar_width_percent": abs(value) / denominator * 100 if denominator else 0.0,
         }
 
@@ -424,6 +426,7 @@ def build_operational_snapshot(
     portfolio_daily = []
     for source_row in canonical["portfolio_daily"]:
         row = deepcopy(source_row)
+        row["official_close_date"] = row.get("data_as_of") or row.get("return_end_date") or row.get("date")
         row["execution_provenance"] = classify_execution_provenance(row)
         row["execution_provenance_label"] = PROVENANCE_LABELS[row["execution_provenance"]]
         portfolio_daily.append(row)
@@ -488,7 +491,17 @@ def build_operational_snapshot(
     for row in holdings:
         holding_by_id.setdefault(row["strategy_id"], []).append(row)
 
-    strategy_intraday = (intraday or {}).get("strategy_contribution") or {}
+    strategy_intraday = dict((intraday or {}).get("strategy_contribution") or {})
+    if intraday and "COMBINED_PORTFOLIO" not in strategy_intraday and combined_member_ids:
+        member_estimates = [
+            float(strategy_intraday[strategy_id])
+            for strategy_id in combined_member_ids
+            if strategy_intraday.get(strategy_id) is not None
+        ]
+        strategy_intraday["COMBINED_PORTFOLIO"] = (
+            sum(member_estimates) / len(combined_member_ids)
+            if len(member_estimates) == len(combined_member_ids) else None
+        )
     portfolio_dates = {
         "reconstructed_portfolio_start_date": _first_date(
             portfolio_daily, status="RECONSTRUCTED_PAPER_BACKFILL"
@@ -527,6 +540,10 @@ def build_operational_snapshot(
         ]
         daily = strategy_history[-1] if strategy_history else {}
         current = holding_by_id.get(internal_id, [])
+        covered_current = [
+            row for row in current
+            if row.get("latest_price") is not None and row.get("daily_estimated_pnl") is not None
+        ]
         current_weights = [float(row.get("target_weight") or 0) for row in current]
         strategy_trades = trade_by_id.get(internal_id, [])
         latest_execution = max((row.get("execution_date") or "" for row in strategy_trades), default=None)
@@ -591,7 +608,19 @@ def build_operational_snapshot(
                     else _last_rebalance(internal_id, trades, _first_date(strategy_history))
                 ),
                 "last_execution": latest_execution,
+                "estimated_daily_pnl": strategy_intraday.get(internal_id),
                 "intraday_estimated_pnl": strategy_intraday.get(internal_id),
+                "estimated_strategy_nav": (
+                    daily.get("ending_sleeve_nav") + strategy_intraday[internal_id]
+                    if daily.get("ending_sleeve_nav") is not None and strategy_intraday.get(internal_id) is not None
+                    else None
+                ),
+                "latest_delayed_price_as_of": (intraday or {}).get("market_data_as_of"),
+                "price_coverage": {
+                    "priced": len(covered_current),
+                    "total": len(current),
+                    "status": "N/A" if not current else ("COMPLETE" if len(covered_current) == len(current) else "PARTIAL"),
+                },
                 "research_evidence": deepcopy(research_by_id.get(internal_id)),
             }
         if internal_id == "COMBINED_PORTFOLIO" and strategy_history:
@@ -620,6 +649,17 @@ def build_operational_snapshot(
         )
 
     top_contributors, top_detractors = _official_contributors(strategies)
+    official_close_dates = sorted({row.get("official_close_date") for row in portfolio_daily if row.get("official_close_date")})
+    expected_official_close = canonical["portfolio_summary"].get("as_of_date")
+    missing_official_dates = (
+        [expected_official_close]
+        if expected_official_close and expected_official_close not in official_close_dates else []
+    )
+    official_blocker = (
+        "Missing Official Daily Record: no portfolio_daily row has data_as_of/return_end_date "
+        f"{expected_official_close}."
+        if missing_official_dates else None
+    )
     effective_by_id = {row["internal_id"]: row.get("strategy_effective_date") for row in strategies}
     strategy_daily = [
         row for row in strategy_daily
@@ -642,16 +682,25 @@ def build_operational_snapshot(
         "current_drawdown": latest.get("current_drawdown"),
         "max_drawdown": _max_drawdown(portfolio_daily),
         "as_of": canonical["portfolio_summary"].get("as_of_date"),
+        "latest_official_close_date": official_close_dates[-1] if official_close_dates else None,
+        "record_count": len(portfolio_daily),
+        "missing_dates": missing_official_dates,
+        "blocker": official_blocker,
     }
     intraday_estimate = {
         "accounting_label": "INTRADAY_ESTIMATE",
         "provider": (intraday or {}).get("provider"),
+        "price_source_label": "Delayed Market Price" if intraday else None,
+        "nav_label": "Intraday Estimated NAV" if intraday else None,
+        "pnl_label": "Intraday Estimated P&L" if intraday else None,
         "provider_classification": "DELAYED_FREE_MARKET_DATA" if intraday else None,
         "estimated_nav": (intraday or {}).get("estimated_nav"),
         "estimated_pnl": (intraday or {}).get("estimated_pnl"),
         "market_data_as_of": (intraday or {}).get("market_data_as_of"),
         "covered_tickers": (intraday or {}).get("covered_tickers"),
+        "total_tickers": (intraday or {}).get("total_tickers"),
         "missing_tickers": (intraday or {}).get("missing_tickers"),
+        "stale_tickers": (intraday or {}).get("stale_tickers"),
         "residual_pnl": (intraday or {}).get("residual_pnl"),
         "written_to_official_ledger": False,
     }
@@ -729,7 +778,15 @@ def build_operational_snapshot(
         "strategies": strategies,
         "strategy_display_metadata": metadata,
         "holdings": (intraday or {}).get("holdings") or holdings,
-        "strategy_contribution": [{"internal_id": row["internal_id"], "daily_pnl": row.get("daily_pnl")} for row in strategies],
+        "strategy_contribution": [
+            {
+                "internal_id": row["internal_id"],
+                "official_daily_pnl": row.get("daily_pnl"),
+                "estimated_daily_pnl": row.get("estimated_daily_pnl"),
+                "daily_pnl": row.get("estimated_daily_pnl") if row.get("estimated_daily_pnl") is not None else row.get("daily_pnl"),
+            }
+            for row in strategies
+        ],
         "ticker_security_contribution": (intraday or {}).get("ticker_security_contribution") or [],
         "top_contributors": top_contributors,
         "top_detractors": top_detractors,
@@ -870,10 +927,14 @@ def refresh_operational_snapshot(
             fetcher = fetch_fn or fetch_intraday_bars
             fetched = fetcher(tickers, bar_interval="5m", refresh_interval_minutes=5)
             bars = latest_bar_by_ticker(fetched.get("rows") or [])
+            if not bars:
+                raise ValueError("delayed price refresh returned zero priced holdings")
             enriched_holdings = []
             strategy_contribution: dict[str, float] = {}
             ticker_contribution: dict[str, float] = {}
             missing = set(fetched.get("missing_tickers") or [])
+            stale = set(fetched.get("stale_tickers") or [])
+            latest_price_as_of = fetched.get("latest_completed_bar_ts_et") or fetched.get("latest_observation_ts_et")
             for row in holdings:
                 bar = bars.get(row["ticker"])
                 price_change = bar.get("intraday_return_from_open") if bar else None
@@ -883,8 +944,12 @@ def refresh_operational_snapshot(
                         **row,
                         "side": "LONG" if float(row["target_weight"]) > 0 else "SHORT",
                         "latest_price": bar.get("close") if bar else None,
+                        "latest_price_source": "Delayed Market Price" if bar else None,
+                        "latest_delayed_price_as_of": bar.get("observation_ts_et") if bar else None,
+                        "data_as_of": latest_price_as_of if bar else None,
                         "price_change": price_change,
                         "daily_estimated_pnl": pnl,
+                        "estimated_contribution": pnl,
                     }
                 )
                 if pnl is not None:
@@ -894,15 +959,17 @@ def refresh_operational_snapshot(
             official_nav = canonical["portfolio_summary"].get("nav")
             now = datetime.now(timezone.utc)
             session = market_session_status(interval_minutes=5)
-            stale = set(fetched.get("stale_tickers") or [])
-            freshness = "DELAYED"
+            priced_tickers = len(bars)
+            freshness = "STALE" if missing or stale or priced_tickers < len(tickers) else "DELAYED"
             intraday = {
                 "provider": fetched.get("provider") or "yfinance",
                 "estimated_nav": official_nav + estimated_pnl if official_nav is not None and estimated_pnl is not None else None,
                 "estimated_pnl": estimated_pnl,
-                "market_data_as_of": fetched.get("latest_completed_bar_ts_et") or fetched.get("latest_observation_ts_et"),
-                "covered_tickers": len(bars),
+                "market_data_as_of": latest_price_as_of,
+                "covered_tickers": priced_tickers,
+                "total_tickers": len(tickers),
                 "missing_tickers": sorted(missing),
+                "stale_tickers": sorted(stale),
                 "residual_pnl": None if not missing else None,
                 "holdings": enriched_holdings,
                 "strategy_contribution": strategy_contribution,
@@ -924,13 +991,27 @@ def refresh_operational_snapshot(
                 decisions=read_decisions(root),
                 operational_pricing_universe_size=source.get("operational_pricing_universe_size"),
                 strategy_research_details=research,
-                refresh_status="SUCCESS",
+                refresh_status="SUCCESS" if freshness == "DELAYED" else "STALE",
             )
             _atomic_write_json(paths["snapshot"], snapshot)
-            _atomic_write_json(paths["status"], {"state": "SUCCESS", "snapshot_id": snapshot["snapshot_id"], "at": now.isoformat()})
+            _atomic_write_json(paths["status"], {"state": snapshot["refresh_status"], "snapshot_id": snapshot["snapshot_id"], "at": now.isoformat()})
             return {"ok": True, **snapshot}
         except Exception as exc:
             failed_at = datetime.now(timezone.utc).isoformat()
+            stale_snapshot = deepcopy(prior) if prior else {}
+            if stale_snapshot:
+                stale_snapshot["refresh_status"] = "STALE"
+                stale_snapshot["data_freshness"] = "STALE"
+                stale_snapshot["last_failed_refresh"] = failed_at
+                stale_snapshot["refresh_error"] = str(exc)
+                stale_snapshot["alerts"] = list(stale_snapshot.get("alerts") or []) + [
+                    {
+                        "severity": "HIGH",
+                        "title": "Delayed price refresh failed",
+                        "detail": str(exc),
+                    }
+                ]
+                _atomic_write_json(paths["snapshot"], stale_snapshot)
             _atomic_write_json(
                 paths["status"],
                 {"state": "FAILED", "snapshot_id": prior.get("snapshot_id"), "failed_at": failed_at, "error": str(exc)},

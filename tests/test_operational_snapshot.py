@@ -41,8 +41,12 @@ def _digest(path: Path) -> str:
 def test_snapshot_fields_identity_costs_exposure_and_contributor_scale():
     canonical = _canonical()
     snapshot = build_operational_snapshot(canonical, generated_at="2026-06-14T12:00:00+00:00")
-    assert snapshot["snapshot_version"] == "3.6.4"
+    assert snapshot["snapshot_version"] == "3.6.5"
     assert snapshot["official_daily"]["accounting_label"] == "OFFICIAL_DAILY"
+    assert snapshot["official_daily"]["latest_official_close_date"] == "2026-06-12"
+    assert snapshot["official_daily"]["missing_dates"] == []
+    assert snapshot["official_daily"]["blocker"] is None
+    assert snapshot["portfolio_daily"][-1]["official_close_date"] == "2026-06-12"
     assert snapshot["intraday_estimate"]["written_to_official_ledger"] is False
     assert snapshot["strategies"][0]["display_id"] == "#COMBINED"
     assert [row["display_id"] for row in snapshot["strategies"][1:-1]] == [f"#{i:06d}" for i in range(1, 17)]
@@ -170,7 +174,107 @@ def test_refresh_changes_snapshot_preserves_official_ledger_and_failure_keeps_go
     assert failed["ok"] is False
     assert failed["refresh_status"] == "STALE"
     assert failed["snapshot_id"] == second["snapshot_id"]
-    assert json.loads((root / "output/operational_snapshot.json").read_text())["snapshot_id"] == second["snapshot_id"]
+    stale_snapshot = json.loads((root / "output/operational_snapshot.json").read_text())
+    assert stale_snapshot["snapshot_id"] == second["snapshot_id"]
+    assert stale_snapshot["data_freshness"] == "STALE"
+    assert stale_snapshot["portfolio_daily"] == second["portfolio_daily"]
+
+
+def test_intraday_refresh_reprices_holdings_strategies_combined_and_contributors(tmp_path: Path):
+    root = _copy_root(tmp_path)
+
+    def fake_fetch(rate: float, ts: str):
+        def _fetch(tickers, **kwargs):
+            return {
+                "provider": "test-delayed",
+                "rows": [
+                    {
+                        "ticker": ticker,
+                        "source_ticker": ticker,
+                        "close": 100.0 * (1.0 + rate),
+                        "intraday_return_from_open": rate,
+                        "observation_ts_et": ts,
+                    }
+                    for ticker in tickers
+                ],
+                "missing_tickers": [],
+                "stale_tickers": [],
+                "latest_observation_ts_et": ts,
+                "latest_completed_bar_ts_et": ts,
+            }
+        return _fetch
+
+    first = refresh_operational_snapshot(root, fetch_fn=fake_fetch(0.001, "2026-06-15T10:00:00-04:00"))
+    second = refresh_operational_snapshot(root, fetch_fn=fake_fetch(0.002, "2026-06-15T10:05:00-04:00"))
+    assert first["ok"] is True
+    assert second["ok"] is True
+    assert second["snapshot_id"] != first["snapshot_id"]
+    assert second["intraday_estimate"]["written_to_official_ledger"] is False
+    assert second["portfolio_daily"] == first["portfolio_daily"]
+    assert second["official_daily"]["latest_official_close_date"] == "2026-06-12"
+    assert second["intraday_estimate"]["estimated_pnl"] == pytest.approx(first["intraday_estimate"]["estimated_pnl"] * 2)
+    assert second["intraday_estimate"]["estimated_nav"] == pytest.approx(
+        second["official_daily"]["nav"] + second["intraday_estimate"]["estimated_pnl"]
+    )
+    ordinary = [
+        row for row in second["strategies"]
+        if row["membership_state"] == "executed" and row["internal_id"] != "COMBINED_PORTFOLIO"
+    ]
+    combined = next(row for row in second["strategies"] if row["internal_id"] == "COMBINED_PORTFOLIO")
+    wq = next(row for row in second["strategies"] if row["internal_id"] == "WQ_ALPHA_018")
+    assert all(row["estimated_daily_pnl"] is not None for row in ordinary)
+    assert combined["estimated_daily_pnl"] == pytest.approx(
+        sum(row["estimated_daily_pnl"] for row in ordinary) / len(ordinary)
+    )
+    assert combined["estimated_strategy_nav"] == pytest.approx(combined["ending_nav"] + combined["estimated_daily_pnl"])
+    assert wq["current_operational_status"] == "PRE_OPERATIONAL"
+    assert wq["estimated_daily_pnl"] is None
+    visible = second["top_contributors"] + second["top_detractors"]
+    denominator = max(abs(row["daily_pnl"]) for row in visible)
+    assert denominator > 0
+    assert all(row["contribution_basis"] == "INTRADAY_ESTIMATE" for row in visible)
+    assert all(row["bar_width_percent"] == pytest.approx(abs(row["daily_pnl"]) / denominator * 100) for row in visible)
+
+
+def test_missing_delayed_prices_mark_snapshot_stale_without_zeroing_pnl(tmp_path: Path):
+    root = _copy_root(tmp_path)
+    baseline = refresh_operational_snapshot(
+        root,
+        fetch_fn=lambda tickers, **kwargs: {
+            "provider": "test-delayed",
+            "rows": [
+                {
+                    "ticker": ticker,
+                    "source_ticker": ticker,
+                    "close": 101.0,
+                    "intraday_return_from_open": 0.01,
+                    "observation_ts_et": "2026-06-15T10:00:00-04:00",
+                }
+                for ticker in tickers
+            ],
+            "missing_tickers": [],
+            "stale_tickers": [],
+            "latest_observation_ts_et": "2026-06-15T10:00:00-04:00",
+            "latest_completed_bar_ts_et": "2026-06-15T10:00:00-04:00",
+        },
+    )
+
+    failed = refresh_operational_snapshot(
+        root,
+        fetch_fn=lambda tickers, **kwargs: {
+            "provider": "test-delayed",
+            "rows": [],
+            "missing_tickers": tickers,
+            "stale_tickers": [],
+            "latest_observation_ts_et": None,
+        },
+    )
+    snapshot = json.loads((root / "output/operational_snapshot.json").read_text())
+    assert failed["ok"] is False
+    assert snapshot["snapshot_id"] == baseline["snapshot_id"]
+    assert snapshot["data_freshness"] == "STALE"
+    assert snapshot["intraday_estimate"]["estimated_pnl"] == baseline["intraday_estimate"]["estimated_pnl"]
+    assert snapshot["intraday_estimate"]["estimated_pnl"] != 0
 
 
 def test_overlapping_refresh_is_blocked(tmp_path: Path):
