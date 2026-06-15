@@ -257,3 +257,29 @@ def test_strategy_library_workflow_page_is_data_bound():
     ):
         assert marker in app
     assert "workflow-node-grid" in css
+
+
+def test_page_release_safety_gates_incomplete_pages():
+    app = (ROOT / "dashboard/foundation-app.js").read_text(encoding="utf-8")
+    css = (ROOT / "dashboard/foundation.css").read_text(encoding="utf-8")
+    for status in ("READY", "MVP_READY", "IN_DEVELOPMENT", "BLOCKED"):
+        assert status in app
+    for page in (
+        "Portfolio Command Center",
+        "Strategy Monitor",
+        "Allocation & Rebalance",
+        "Risk Factors & Exposure",
+        "Correlation & Diversification",
+        "Market & Macro Monitor",
+        "Backtesting & Research Lab",
+        "Strategy Library & Workflow",
+        "Daily Risk Report",
+    ):
+        assert f'"{page}"' in app
+    assert "function releasePanel" in app
+    assert "No fabricated widgets" in app
+    assert "Incomplete modules are intentionally shown as unavailable" in app
+    assert "${releasePanel()}" in app
+    assert "Research and operational returns remain separate</button>" not in app
+    assert "Review required</button>" not in app
+    assert "release-safety-panel" in css
