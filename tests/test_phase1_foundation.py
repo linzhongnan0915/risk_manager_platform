@@ -143,3 +143,32 @@ def test_command_center_uses_operational_snapshot_polling_without_full_reload():
         assert blocked not in index.lower()
     assert "/api/operational-snapshot" in server
     assert "/api/decisions" in server
+
+
+def test_strategy_monitor_dense_registry_filters_drawer_and_refresh_state():
+    app = (ROOT / "dashboard/foundation-app.js").read_text(encoding="utf-8")
+    css = (ROOT / "dashboard/foundation.css").read_text(encoding="utf-8")
+
+    for required in (
+        "combined_portfolio_strategy",
+        "monitorFiltered",
+        "strategyFilter",
+        "familyFilter",
+        "membershipFilter",
+        "dataFilter",
+        "sortKey",
+        "sortDir",
+        "data-row-id",
+        "data-view-id",
+        "openDrawer",
+        "drawerTab",
+        "Risk & Evidence",
+        "Technical Metadata",
+    ):
+        assert required in app
+    assert 'fetch("/api/refresh",{method:"POST"' in app
+    assert 'trigger:manual?"manual":"automatic_poll"' in app
+    assert "location.reload" not in app
+    assert ".monitor-table th{position:sticky" in css
+    assert ".monitor-table tbody tr.selected" in css
+    assert ".detail-drawer{width:min(560px,96vw)" in css

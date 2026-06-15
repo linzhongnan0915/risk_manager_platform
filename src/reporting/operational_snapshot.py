@@ -16,7 +16,7 @@ from src.market.market_hours import market_session_status
 from src.strategies.display_metadata import strategy_display_metadata
 
 
-SNAPSHOT_VERSION = "1.0.0"
+SNAPSHOT_VERSION = "2.0.0"
 REFRESH_INTERVAL_SECONDS = 300
 INITIAL_ESTABLISHMENT_DATE = "2026-06-04"
 
@@ -52,6 +52,7 @@ def snapshot_refresh_lock(path: Path):
 def _paths(root: Path) -> dict[str, Path]:
     return {
         "canonical": root / "dashboard/data/canonical_operational.json",
+        "source_bundle": root / "dashboard/data/shadow_live_bundle.json",
         "snapshot": root / "output/operational_snapshot.json",
         "status": root / "output/operational_refresh_status.json",
         "lock": root / "output/operational_snapshot.lock",
@@ -125,6 +126,8 @@ def build_operational_snapshot(
     *,
     intraday: dict[str, Any] | None = None,
     decisions: list[dict[str, Any]] | None = None,
+    operational_pricing_universe_size: int | None = None,
+    strategy_research_details: dict[str, Any] | None = None,
     generated_at: str | None = None,
     refresh_status: str = "BASELINE",
     snapshot_id: str | None = None,
@@ -136,6 +139,7 @@ def build_operational_snapshot(
     holdings = _current_holdings(canonical["holdings"])
     metadata = strategy_display_metadata(canonical["strategies"])
     metadata_by_id = {row["internal_id"]: row for row in metadata}
+    research_by_id = strategy_research_details or {}
     daily_by_id = {row["strategy_id"]: row for row in canonical["strategy_daily"]}
     trade_by_id: dict[str, list[dict]] = {}
     holding_by_id: dict[str, list[dict]] = {}
@@ -178,6 +182,7 @@ def build_operational_snapshot(
                 "last_rebalance": _last_rebalance(internal_id, trades),
                 "last_execution": latest_execution,
                 "intraday_estimated_pnl": strategy_intraday.get(internal_id),
+                "research_evidence": deepcopy(research_by_id.get(internal_id)),
             }
         )
 
@@ -231,6 +236,47 @@ def build_operational_snapshot(
             "short_exposure": latest.get("short_exposure"),
         }
     )
+    held_tickers = sorted({row["ticker"] for row in holdings})
+    strategy_daily_pnl = sum(float(row["daily_pnl"]) for row in strategies if row.get("daily_pnl") is not None)
+    strategy_cumulative_pnl = sum(float(row["cumulative_pnl"]) for row in strategies if row.get("cumulative_pnl") is not None)
+    combined_portfolio_strategy = {
+        "internal_id": "COMBINED_PORTFOLIO",
+        "display_id": "#PORTFOLIO",
+        "display_name": "Combined Portfolio",
+        "family": "Aggregate",
+        "membership_state": "aggregate",
+        "operational_state": "executed",
+        "effective_from": canonical["portfolio_summary"].get("start_date"),
+        "current_weight": 1.0,
+        "sleeve_weight": 1.0,
+        "daily_return": latest.get("daily_return"),
+        "daily_pnl": official["daily_net_pnl"],
+        "cumulative_return": official["operating_period_return"],
+        "cumulative_pnl": official["cumulative_net_pnl"],
+        "combined_portfolio_contribution": official["daily_net_pnl"],
+        "current_drawdown": official["current_drawdown"],
+        "max_drawdown": official["max_drawdown"],
+        "daily_turnover": None,
+        "annualized_turnover": None,
+        "daily_cost": official["daily_transaction_cost"],
+        "cumulative_cost": official["cumulative_transaction_costs"],
+        "gross_exposure": latest.get("gross_exposure"),
+        "net_exposure": latest.get("net_exposure"),
+        "long_count": sum(float(row.get("target_weight") or 0) > 0 for row in holdings),
+        "short_count": sum(float(row.get("target_weight") or 0) < 0 for row in holdings),
+        "holdings_count": len(holdings),
+        "last_signal": canonical["operational_status"].get("latest_valid_target_position_date"),
+        "last_rebalance": INITIAL_ESTABLISHMENT_DATE,
+        "last_execution": canonical["operational_status"].get("latest_simulated_execution_date"),
+        "data_status": canonical["portfolio_summary"].get("data_status"),
+        "hypothesis_summary": "Equal-weight aggregate of the date-effective accepted underlying strategy membership.",
+        "signal_summary": "No independent signal. Aggregates underlying strategy sleeves.",
+        "universe": "Date-effective accepted underlying strategies",
+        "rebalance_convention": "Membership and sleeve weights change only through governed date-effective execution.",
+        "execution_convention": "Aggregate of simulated NEXT_OPEN_TO_OPEN strategy execution, no live fill",
+        "intraday_estimated_pnl": intraday_estimate["estimated_pnl"],
+        "research_evidence": None,
+    }
     return {
         "snapshot_version": SNAPSHOT_VERSION,
         "snapshot_id": snapshot_id or f"ops-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{uuid4().hex[:8]}",
@@ -250,6 +296,7 @@ def build_operational_snapshot(
         "membership_timeline": deepcopy(canonical["membership_timeline"]),
         "reconciliation_status": canonical["portfolio_summary"].get("data_status"),
         "strategies": strategies,
+        "combined_portfolio_strategy": combined_portfolio_strategy,
         "strategy_display_metadata": metadata,
         "holdings": (intraday or {}).get("holdings") or holdings,
         "strategy_contribution": [{"internal_id": row["internal_id"], "daily_pnl": row.get("daily_pnl")} for row in strategies],
@@ -266,15 +313,44 @@ def build_operational_snapshot(
         "strategy_daily": deepcopy(canonical["strategy_daily"]),
         "operational_status": deepcopy(canonical["operational_status"]),
         "pending_membership": deepcopy(canonical["pending_membership"][0]) if canonical["pending_membership"] else None,
+        "operational_universe": {
+            "held_ticker_count": len(held_tickers),
+            "current_price_covered_ticker_count": intraday_estimate["covered_tickers"],
+            "operational_pricing_universe_size": operational_pricing_universe_size,
+            "held_ticker_coverage_scope": "Current date-effective holdings only",
+            "pricing_universe_scope": "Full operational pricing universe",
+        },
+        "strategy_reconciliation": {
+            "daily_strategy_pnl_sum": strategy_daily_pnl,
+            "combined_portfolio_daily_pnl": official["daily_net_pnl"],
+            "daily_pnl_residual": (
+                official["daily_net_pnl"] - strategy_daily_pnl
+                if official["daily_net_pnl"] is not None else None
+            ),
+            "cumulative_strategy_pnl_sum": strategy_cumulative_pnl,
+            "combined_portfolio_cumulative_pnl": official["cumulative_net_pnl"],
+            "cumulative_pnl_residual": (
+                official["cumulative_net_pnl"] - strategy_cumulative_pnl
+                if official["cumulative_net_pnl"] is not None else None
+            ),
+        },
     }
 
 
 def load_or_build_operational_snapshot(root: Path) -> dict[str, Any]:
     paths = _paths(root)
     if paths["snapshot"].exists():
-        return _read_json(paths["snapshot"], {})
+        existing = _read_json(paths["snapshot"], {})
+        if existing.get("snapshot_version") == SNAPSHOT_VERSION:
+            return existing
     canonical = _read_json(paths["canonical"], {})
-    snapshot = build_operational_snapshot(canonical, decisions=read_decisions(root))
+    source = _read_json(paths["source_bundle"], {}).get("shadow_live", {})
+    snapshot = build_operational_snapshot(
+        canonical,
+        decisions=read_decisions(root),
+        operational_pricing_universe_size=source.get("operational_pricing_universe_size"),
+        strategy_research_details=source.get("strategy_details"),
+    )
     _atomic_write_json(paths["snapshot"], snapshot)
     return snapshot
 
@@ -292,6 +368,7 @@ def refresh_operational_snapshot(
         prior = load_or_build_operational_snapshot(root)
         try:
             canonical = _read_json(paths["canonical"], {})
+            source = _read_json(paths["source_bundle"], {}).get("shadow_live", {})
             holdings = _current_holdings(canonical["holdings"])
             tickers = sorted({row["ticker"] for row in holdings})
             fetcher = fetch_fn or fetch_intraday_bars
@@ -348,6 +425,8 @@ def refresh_operational_snapshot(
                 canonical,
                 intraday=intraday,
                 decisions=read_decisions(root),
+                operational_pricing_universe_size=source.get("operational_pricing_universe_size"),
+                strategy_research_details=source.get("strategy_details"),
                 refresh_status="SUCCESS",
             )
             _atomic_write_json(paths["snapshot"], snapshot)
@@ -409,11 +488,13 @@ def persist_decision(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
         "estimated_turnover": turnover,
         "estimated_cost": turnover * float(canonical["portfolio_summary"].get("nav") or 0) * 0.0005,
         "execution_authorized": False,
+        "environment": str(payload.get("environment") or "OPERATIONAL").upper(),
     }
     decisions = read_decisions(root)
     decisions.append(decision)
     _atomic_write_json(_paths(root)["decisions"], decisions)
     prior = load_or_build_operational_snapshot(root)
+    source = _read_json(_paths(root)["source_bundle"], {}).get("shadow_live", {})
     snapshot = build_operational_snapshot(
         canonical,
         intraday={
@@ -438,6 +519,8 @@ def persist_decision(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
             },
         } if prior.get("intraday_estimate", {}).get("provider") else None,
         decisions=decisions,
+        operational_pricing_universe_size=source.get("operational_pricing_universe_size"),
+        strategy_research_details=source.get("strategy_details"),
         refresh_status="DECISION_RECORDED",
     )
     _atomic_write_json(_paths(root)["snapshot"], snapshot)

@@ -39,7 +39,7 @@ def _digest(path: Path) -> str:
 def test_snapshot_fields_identity_costs_exposure_and_contributor_scale():
     canonical = _canonical()
     snapshot = build_operational_snapshot(canonical, generated_at="2026-06-14T12:00:00+00:00")
-    assert snapshot["snapshot_version"] == "1.0.0"
+    assert snapshot["snapshot_version"] == "2.0.0"
     assert snapshot["official_daily"]["accounting_label"] == "OFFICIAL_DAILY"
     assert snapshot["intraday_estimate"]["written_to_official_ledger"] is False
     assert [row["display_id"] for row in snapshot["strategies"]] == [f"#{i:06d}" for i in range(1, 18)]
@@ -48,6 +48,17 @@ def test_snapshot_fields_identity_costs_exposure_and_contributor_scale():
     assert snapshot["strategies"][0]["last_rebalance"] == "2026-06-04"
     assert snapshot["strategies"][-1]["daily_pnl"] is None
     assert snapshot["pending_membership"]["effective_from"] == "2026-06-15"
+    assert len(snapshot["strategies"]) == 17
+    assert snapshot["combined_portfolio_strategy"]["display_id"] == "#PORTFOLIO"
+    assert snapshot["combined_portfolio_strategy"]["membership_state"] == "aggregate"
+    assert snapshot["combined_portfolio_strategy"]["internal_id"] not in {
+        row["internal_id"] for row in snapshot["strategies"]
+    }
+    assert snapshot["strategies"][-1]["display_name"] == "Low Intraday Range & Open-Close Correlation"
+    assert snapshot["operational_universe"]["held_ticker_count"] == 222
+    assert snapshot["operational_universe"]["operational_pricing_universe_size"] is None
+    assert snapshot["strategy_reconciliation"]["daily_pnl_residual"] == pytest.approx(0, abs=1e-8)
+    assert snapshot["strategy_reconciliation"]["cumulative_pnl_residual"] == pytest.approx(0, abs=1e-8)
 
     for strategy in snapshot["strategies"][:-1]:
         holdings = [row for row in snapshot["holdings"] if row["strategy_id"] == strategy["internal_id"]]
@@ -121,6 +132,7 @@ def test_decisions_persist_without_rewriting_historical_ledger(tmp_path: Path):
     before_hash = _digest(canonical_path)
     approve = persist_decision(root, {"action": "APPROVE", "reviewer": "RM", "rationale": "Reviewed"})
     assert approve["execution_authorized"] is False
+    assert approve["environment"] == "OPERATIONAL"
     weights = {row["internal_id"]: 1 / 17 for row in _canonical()["strategies"]}
     modify = persist_decision(
         root,
@@ -129,3 +141,16 @@ def test_decisions_persist_without_rewriting_historical_ledger(tmp_path: Path):
     assert modify["action"] == "MODIFY"
     assert len(json.loads((root / "output/command_center_decisions.json").read_text())) == 2
     assert _digest(canonical_path) == before_hash
+
+
+def test_strategy_monitor_snapshot_separates_held_coverage_and_full_universe():
+    snapshot = build_operational_snapshot(
+        _canonical(),
+        operational_pricing_universe_size=301,
+        generated_at="2026-06-14T12:00:00+00:00",
+    )
+    universe = snapshot["operational_universe"]
+    assert universe["held_ticker_count"] == 222
+    assert universe["current_price_covered_ticker_count"] is None
+    assert universe["operational_pricing_universe_size"] == 301
+    assert universe["held_ticker_coverage_scope"] != universe["pricing_universe_scope"]

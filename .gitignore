@@ -1,6 +1,7 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.tmp/
 .venv/
 venv/
 
@@ -29,9 +30,12 @@ output/phase1_screenshots/
 output/phase1b_screenshots/
 output/phase1b_tabs/
 output/command_center_*.png
+output/strategy_monitor_*.png
 output/phase1_foundation_preview.png
 output/phase1_server_stdout.log
 output/phase1_server_stderr.log
+output/phase2_server_stdout.log
+output/phase2_server_stderr.log
 output/operational_snapshot.json
 output/operational_refresh_status.json
 output/operational_snapshot.lock
