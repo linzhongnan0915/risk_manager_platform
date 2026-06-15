@@ -197,12 +197,38 @@ def test_strategy_monitor_snapshot_separates_held_coverage_and_full_universe():
 def test_connected_historical_research_uses_deployable_series_without_leakage():
     evidence = load_strategy_research_artifacts(ROOT, _canonical()["strategies"])
     connected = evidence["C3A1_002"]
+    neighbor = evidence["C3A1_003"]
     assert connected["research_status"] == "CONNECTED"
     assert connected["research_metrics"]["observation_count"] == 2120
     assert connected["research_metrics"]["rolling_63d_sharpe_latest"] is not None
     assert len(connected["research_series"]["net_equity"]) == 2120
     assert "D:/" not in connected["evidence_artifact"]
-    assert evidence["C3A1_003"]["research_series"] == {}
+    assert neighbor["research_status"] == "CONNECTED"
+    assert neighbor["research_metrics"]["observation_count"] == 2120
+    assert neighbor["research_series"]["net_equity"] != connected["research_series"]["net_equity"]
+
+
+def test_batch_research_mapping_covers_configured_strategies_and_combined_excludes_pending_wq():
+    mapping = json.loads((ROOT / "data/config/strategy_research_mapping.json").read_text(encoding="utf-8"))
+    configured = [row["internal_id"] for row in _canonical()["strategies"]]
+    assert list(mapping["entries"]) == configured
+    assert all(
+        entry["research_summary_artifact"].startswith("data/research/canonical/")
+        and entry["research_return_series_artifact"].startswith("data/research/canonical/")
+        for entry in mapping["entries"].values()
+    )
+    assert mapping["entries"]["WQ_ALPHA_018"]["mapping_status"] == "CONNECTED_RESEARCH_ONLY"
+
+    combined_provenance = json.loads(
+        (ROOT / "data/research/canonical/COMBINED_PORTFOLIO/provenance.json").read_text(encoding="utf-8")
+    )
+    assert "COMBINED_PORTFOLIO" not in combined_provenance["member_internal_ids"]
+    assert "WQ_ALPHA_018" not in combined_provenance["member_internal_ids"]
+    assert len(combined_provenance["member_internal_ids"]) == 16
+    assert combined_provenance["aligned_observations"] > 1000
+    coverage = (ROOT / "docs/reviews/RESEARCH_ARTIFACT_COVERAGE.md").read_text(encoding="utf-8")
+    assert "No backtests were rerun." in coverage
+    assert "CONNECTED_COMPOSITE" in coverage
 
 
 def test_execution_provenance_never_fabricates_missing_signal_dates():
