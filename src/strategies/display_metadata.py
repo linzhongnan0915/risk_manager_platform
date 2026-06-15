@@ -11,6 +11,15 @@ from src.strategies.wq_alpha018 import RESEARCH_SOURCE_COMMIT, WQ_ALPHA_018_SPEC
 
 
 ACTIVE_DETAILS = {
+    "COMBINED_PORTFOLIO": {
+        "display_name": "Combined",
+        "family": "Composite",
+        "hypothesis_summary": "Diversify strategy-specific risk by equal-weighting every date-effective active underlying strategy.",
+        "formula_module": "src.strategies.composite_membership",
+        "signal_function": "composite_weights",
+        "signal_summary": "Equal-weight composite of all date-effective active underlying strategies.",
+        "universe": "Current date-effective active underlying strategies",
+    },
     "FUNDAMENTAL_MOMENTUM": {
         "display_name": "Fundamental Momentum",
         "family": "Fundamental",

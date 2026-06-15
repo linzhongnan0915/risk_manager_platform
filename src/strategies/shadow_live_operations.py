@@ -730,6 +730,7 @@ def _write_raw_shadow_bundle(root: Path, manifest: dict[str, Any]) -> None:
         "operating_period_risk": {"observations": len(portfolio), "label": "SHADOW LIVE / PAPER PORTFOLIO"},
         "shadow_live": {"runner_mode": "RAW DATA SIGNAL RUNNER", "accepted_series_historical_reference_only": True,
             "portfolio_ledger": _json_records(portfolio), "strategy_summary": _json_records(latest_strategy),
+            "strategy_ledger": _json_records(strategy),
             "holdings": _json_records(holdings), "trades": _json_records(trades), "alerts": manifest["alerts"],
             "reconciliation": manifest["reconciliation"], "pending_intervals": manifest["pending_intervals"],
             "successful_strategy_count": manifest["successful_strategy_count"], "failed_strategy_count": manifest["failed_strategy_count"],

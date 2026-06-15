@@ -61,7 +61,9 @@ def test_no_legacy_proxy_or_old_allocation_model_enters_contract():
 
 def test_strategy_identifiers_are_stable_and_names_remain_separate():
     strategies = contract()["strategies"]
-    assert [row["display_id"] for row in strategies] == [f"#{index:06d}" for index in range(1, 18)]
+    assert strategies[0]["internal_id"] == "COMBINED_PORTFOLIO"
+    assert strategies[0]["display_id"] == "#COMBINED"
+    assert [row["display_id"] for row in strategies[1:]] == [f"#{index:06d}" for index in range(1, 18)]
     assert all(row["internal_id"] != row["name"] for row in strategies)
     assert strategies[-1]["internal_id"] == "WQ_ALPHA_018"
     assert strategies[-1]["display_id"] == "#000017"
@@ -79,13 +81,29 @@ def test_missing_values_remain_missing_and_display_only_normalizes_negative_zero
     assert 'value == null || !Number.isFinite(Number(value))' in components
 
 
-def test_membership_timeline_supports_16_then_17_and_weights_sum_to_one():
+def test_membership_timeline_supports_combined_as_17th_then_wq_as_18th_sleeve():
     timeline = contract()["membership_timeline"]
-    assert [state["n"] for state in timeline] == [16, 17]
+    assert [state["n"] for state in timeline] == [17, 18]
     assert [state["state"] for state in timeline] == ["executed", "approved_pending"]
     for state in timeline:
+        assert "COMBINED_PORTFOLIO" in state["member_internal_ids"]
         assert len(state["member_internal_ids"]) == state["n"]
         assert state["n"] * state["equal_weight"] == pytest.approx(1.0)
+    combined = contract()["strategies"][0]
+    assert combined["constituent_count"] == 16
+    assert combined["constituent_equal_weight"] == pytest.approx(1 / 16)
+    assert combined["approved_constituent_count"] == 17
+    assert combined["approved_constituent_equal_weight"] == pytest.approx(1 / 17)
+
+
+def test_complete_strategy_history_is_published_without_mixing_research():
+    data = contract()
+    active_ids = {row["internal_id"] for row in data["strategies"] if row["membership_state"] == "executed"}
+    history = data["strategy_daily"]
+    assert len(history) > len(active_ids)
+    assert all(row["strategy_id"] != "COMBINED_PORTFOLIO" for row in history)
+    assert max(sum(row["strategy_id"] == strategy_id for row in history) for strategy_id in active_ids) > 1
+    assert all("research_metrics" not in row for row in history)
 
 
 def test_invalid_legacy_contract_is_rejected():
@@ -150,7 +168,7 @@ def test_strategy_monitor_dense_registry_filters_drawer_and_refresh_state():
     css = (ROOT / "dashboard/foundation.css").read_text(encoding="utf-8")
 
     for required in (
-        "combined_portfolio_strategy",
+        "COMBINED_PORTFOLIO",
         "monitorFiltered",
         "strategyFilter",
         "familyFilter",
@@ -172,3 +190,11 @@ def test_strategy_monitor_dense_registry_filters_drawer_and_refresh_state():
     assert ".monitor-table th{position:sticky" in css
     assert ".monitor-table tbody tr.selected" in css
     assert ".detail-drawer{width:min(560px,96vw)" in css
+    assert 'values?commandSpark(values,tone):""' in app
+    assert "flat=[1,1,1,1,1]" not in app
+    assert "Shadow-Live / Operational" in app
+    assert "Historical Research" in app
+    assert "Completed Paper Fill" not in app
+    assert "Reference / Execution Price" in app
+    assert "costValue(t.total_cost)" in app
+    assert "state.drawerTab" in app

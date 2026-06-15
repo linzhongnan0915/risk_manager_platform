@@ -16,7 +16,7 @@ from src.market.market_hours import market_session_status
 from src.strategies.display_metadata import strategy_display_metadata
 
 
-SNAPSHOT_VERSION = "2.0.0"
+SNAPSHOT_VERSION = "3.2.0"
 REFRESH_INTERVAL_SECONDS = 300
 INITIAL_ESTABLISHMENT_DATE = "2026-06-04"
 
@@ -106,7 +106,8 @@ def _official_contributors(strategies: list[dict[str, Any]], limit: int = 4) -> 
 def _proposal_state(strategies: list[dict[str, Any]], portfolio: dict[str, Any], decisions: list[dict]) -> dict:
     accepted = [row for row in strategies if row["membership_state"] in {"executed", "approved_pending"}]
     proposed = {row["internal_id"]: portfolio["approved_equal_weight"] for row in accepted}
-    latest = decisions[-1] if decisions else None
+    operational_decisions = [row for row in decisions if row.get("environment", "OPERATIONAL") != "TEST"]
+    latest = operational_decisions[-1] if operational_decisions else None
     if latest and latest.get("new_proposed_weights"):
         proposed = latest["new_proposed_weights"]
     return {
@@ -135,12 +136,34 @@ def build_operational_snapshot(
     """Build the API snapshot while keeping official and intraday accounting separate."""
     generated = generated_at or datetime.now(timezone.utc).isoformat()
     portfolio_daily = deepcopy(canonical["portfolio_daily"])
-    trades = deepcopy(canonical["trades"])
+    trades = []
+    for source_trade in canonical["trades"]:
+        trade = deepcopy(source_trade)
+        action = trade.get("action")
+        cost = trade.get("transaction_cost_amount")
+        trade.update(
+            {
+                "quantity": trade.get("simulated_quantity"),
+                "reference_execution_price": trade.get("simulated_execution_price"),
+                "notional": trade.get("simulated_notional"),
+                "buy_cost": cost if action in {"BUY", "COVER"} else None,
+                "sell_cost": cost if action in {"SELL", "SHORT"} else None,
+                "total_cost": cost,
+                "status": "Completed Paper Fill" if trade.get("record_status") == "SIMULATED" else trade.get("record_status"),
+                "fill_type": "Paper Fill" if trade.get("fill_status") == "NO LIVE FILL" else trade.get("fill_status"),
+                "brokerage_fill": "No Live Brokerage Fill",
+            }
+        )
+        trades.append(trade)
     holdings = _current_holdings(canonical["holdings"])
     metadata = strategy_display_metadata(canonical["strategies"])
     metadata_by_id = {row["internal_id"]: row for row in metadata}
     research_by_id = strategy_research_details or {}
-    daily_by_id = {row["strategy_id"]: row for row in canonical["strategy_daily"]}
+    strategy_daily = deepcopy(canonical["strategy_daily"])
+    daily_by_id = {row["strategy_id"]: row for row in strategy_daily}
+    history_by_id: dict[str, list[dict]] = {}
+    for row in strategy_daily:
+        history_by_id.setdefault(row["strategy_id"], []).append(row)
     trade_by_id: dict[str, list[dict]] = {}
     holding_by_id: dict[str, list[dict]] = {}
     for row in trades:
@@ -156,6 +179,7 @@ def build_operational_snapshot(
         current = holding_by_id.get(internal_id, [])
         current_weights = [float(row.get("target_weight") or 0) for row in current]
         strategy_trades = trade_by_id.get(internal_id, [])
+        strategy_history = history_by_id.get(internal_id, [])
         latest_execution = max((row.get("execution_date") or "" for row in strategy_trades), default=None)
         daily_cost = sum(
             float(row.get("transaction_cost_amount") or 0)
@@ -167,23 +191,45 @@ def build_operational_snapshot(
                 **deepcopy(source),
                 **metadata_by_id[internal_id],
                 "sleeve_weight": source.get("current_weight"),
-                "combined_portfolio_contribution": source.get("daily_pnl"),
+                "combined_portfolio_contribution": None,
                 "max_drawdown": None,
                 "daily_turnover": daily.get("turnover"),
+                "cumulative_turnover": (
+                    sum(float(row["turnover"]) for row in strategy_history if row.get("turnover") is not None)
+                    if strategy_history else None
+                ),
                 "annualized_turnover": None if daily.get("turnover") is None else float(daily["turnover"]) * 252,
                 "daily_cost": daily_cost,
-                "cumulative_cost": sum(float(row.get("transaction_cost_amount") or 0) for row in strategy_trades),
+                "cumulative_cost": (
+                    sum(float(row.get("transaction_cost_amount") or 0) for row in strategy_trades)
+                    if strategy_trades else None
+                ),
+                "gross_pnl": (
+                    sum(float(row["gross_return"]) * float(row["beginning_sleeve_nav"]) for row in strategy_history
+                        if row.get("gross_return") is not None and row.get("beginning_sleeve_nav") is not None)
+                    if strategy_history else None
+                ),
+                "net_pnl": daily.get("cumulative_pnl"),
+                "observation_count": len(strategy_history),
+                "operating_period_start": strategy_history[0].get("date") if strategy_history else None,
+                "operating_period_end": strategy_history[-1].get("date") if strategy_history else None,
                 "gross_exposure": sum(abs(value) for value in current_weights) if current else None,
                 "net_exposure": sum(current_weights) if current else None,
                 "long_count": sum(value > 0 for value in current_weights) if current else None,
                 "short_count": sum(value < 0 for value in current_weights) if current else None,
                 "holdings_count": len(current) if current else (0 if source["membership_state"] == "approved_pending" else None),
                 "last_signal": source.get("latest_signal_date"),
-                "last_rebalance": _last_rebalance(internal_id, trades),
+                "last_rebalance": (
+                    None if source.get("data_status") == "DATA_PENDING"
+                    else _last_rebalance(internal_id, trades)
+                ),
                 "last_execution": latest_execution,
                 "intraday_estimated_pnl": strategy_intraday.get(internal_id),
                 "research_evidence": deepcopy(research_by_id.get(internal_id)),
             }
+        )
+        strategies[-1]["max_drawdown"] = _max_drawdown(
+            [{"current_drawdown": row.get("current_drawdown")} for row in strategy_history]
         )
 
     top_contributors, top_detractors = _official_contributors(strategies)
@@ -239,44 +285,8 @@ def build_operational_snapshot(
     held_tickers = sorted({row["ticker"] for row in holdings})
     strategy_daily_pnl = sum(float(row["daily_pnl"]) for row in strategies if row.get("daily_pnl") is not None)
     strategy_cumulative_pnl = sum(float(row["cumulative_pnl"]) for row in strategies if row.get("cumulative_pnl") is not None)
-    combined_portfolio_strategy = {
-        "internal_id": "COMBINED_PORTFOLIO",
-        "display_id": "#PORTFOLIO",
-        "display_name": "Combined Portfolio",
-        "family": "Aggregate",
-        "membership_state": "aggregate",
-        "operational_state": "executed",
-        "effective_from": canonical["portfolio_summary"].get("start_date"),
-        "current_weight": 1.0,
-        "sleeve_weight": 1.0,
-        "daily_return": latest.get("daily_return"),
-        "daily_pnl": official["daily_net_pnl"],
-        "cumulative_return": official["operating_period_return"],
-        "cumulative_pnl": official["cumulative_net_pnl"],
-        "combined_portfolio_contribution": official["daily_net_pnl"],
-        "current_drawdown": official["current_drawdown"],
-        "max_drawdown": official["max_drawdown"],
-        "daily_turnover": None,
-        "annualized_turnover": None,
-        "daily_cost": official["daily_transaction_cost"],
-        "cumulative_cost": official["cumulative_transaction_costs"],
-        "gross_exposure": latest.get("gross_exposure"),
-        "net_exposure": latest.get("net_exposure"),
-        "long_count": sum(float(row.get("target_weight") or 0) > 0 for row in holdings),
-        "short_count": sum(float(row.get("target_weight") or 0) < 0 for row in holdings),
-        "holdings_count": len(holdings),
-        "last_signal": canonical["operational_status"].get("latest_valid_target_position_date"),
-        "last_rebalance": INITIAL_ESTABLISHMENT_DATE,
-        "last_execution": canonical["operational_status"].get("latest_simulated_execution_date"),
-        "data_status": canonical["portfolio_summary"].get("data_status"),
-        "hypothesis_summary": "Equal-weight aggregate of the date-effective accepted underlying strategy membership.",
-        "signal_summary": "No independent signal. Aggregates underlying strategy sleeves.",
-        "universe": "Date-effective accepted underlying strategies",
-        "rebalance_convention": "Membership and sleeve weights change only through governed date-effective execution.",
-        "execution_convention": "Aggregate of simulated NEXT_OPEN_TO_OPEN strategy execution, no live fill",
-        "intraday_estimated_pnl": intraday_estimate["estimated_pnl"],
-        "research_evidence": None,
-    }
+    trade_cost_total = sum(float(row["total_cost"]) for row in trades if row.get("total_cost") is not None)
+    strategy_cost_total = sum(float(row["transaction_cost"]) for row in strategy_daily if row.get("transaction_cost") is not None)
     return {
         "snapshot_version": SNAPSHOT_VERSION,
         "snapshot_id": snapshot_id or f"ops-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{uuid4().hex[:8]}",
@@ -296,7 +306,6 @@ def build_operational_snapshot(
         "membership_timeline": deepcopy(canonical["membership_timeline"]),
         "reconciliation_status": canonical["portfolio_summary"].get("data_status"),
         "strategies": strategies,
-        "combined_portfolio_strategy": combined_portfolio_strategy,
         "strategy_display_metadata": metadata,
         "holdings": (intraday or {}).get("holdings") or holdings,
         "strategy_contribution": [{"internal_id": row["internal_id"], "daily_pnl": row.get("daily_pnl")} for row in strategies],
@@ -310,7 +319,7 @@ def build_operational_snapshot(
         "available_factor_outputs": None,
         "available_correlation_outputs": deepcopy(canonical["operational_status"].get("correlation")),
         "portfolio_daily": portfolio_daily,
-        "strategy_daily": deepcopy(canonical["strategy_daily"]),
+        "strategy_daily": strategy_daily,
         "operational_status": deepcopy(canonical["operational_status"]),
         "pending_membership": deepcopy(canonical["pending_membership"][0]) if canonical["pending_membership"] else None,
         "operational_universe": {
@@ -322,17 +331,31 @@ def build_operational_snapshot(
         },
         "strategy_reconciliation": {
             "daily_strategy_pnl_sum": strategy_daily_pnl,
-            "combined_portfolio_daily_pnl": official["daily_net_pnl"],
+            "master_portfolio_daily_pnl": official["daily_net_pnl"],
             "daily_pnl_residual": (
                 official["daily_net_pnl"] - strategy_daily_pnl
                 if official["daily_net_pnl"] is not None else None
             ),
             "cumulative_strategy_pnl_sum": strategy_cumulative_pnl,
-            "combined_portfolio_cumulative_pnl": official["cumulative_net_pnl"],
+            "master_portfolio_cumulative_pnl": official["cumulative_net_pnl"],
             "cumulative_pnl_residual": (
                 official["cumulative_net_pnl"] - strategy_cumulative_pnl
                 if official["cumulative_net_pnl"] is not None else None
             ),
+        },
+        "cost_reconciliation": {
+            "trade_row_count": len(trades),
+            "trade_row_total": trade_cost_total,
+            "strategy_daily_total": strategy_cost_total,
+            "portfolio_daily_total": official["cumulative_transaction_costs"],
+            "trade_to_strategy_residual": trade_cost_total - strategy_cost_total,
+            "trade_to_portfolio_residual": trade_cost_total - official["cumulative_transaction_costs"],
+            "tolerance": 1e-8,
+            "excluded_rows": 0,
+            "status": "RECONCILED" if (
+                abs(trade_cost_total - strategy_cost_total) <= 1e-8
+                and abs(trade_cost_total - official["cumulative_transaction_costs"]) <= 1e-8
+            ) else "REVIEW_REQUIRED",
         },
     }
 

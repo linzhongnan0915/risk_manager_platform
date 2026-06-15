@@ -163,4 +163,9 @@ button:focus-visible,.nav-button:focus-visible,.workflow-tabs button:focus-visib
 
 /* Phase 2 final density calibration */
 .strategy-monitor-panel .monitor-table td{height:34px;padding-top:5px;padding-bottom:5px}
+.monitor-table .combined-strategy-row td{background:#10232d;border-bottom-color:#2a7284}.monitor-table .combined-strategy-row:hover td{background:#153743}
 @media(max-width:1550px){.strategy-monitor-panel .monitor-table td{height:30px}}
+
+/* Phase 2B-1 readability and analytics separation */
+body{font-size:12px}.global-fact strong,.workflow-tabs button,.section-header strong{font-size:12px}.metric-label,.metric-detail,.section-header span{font-size:10px}.command-center .metric-value{font-size:22px}.monitor-table th,.monitor-table td,.mini-table td,.holding-detail th{font-size:12px}.strategy-monitor-panel .monitor-table td{height:38px}.drawer-header h2{font-size:24px}.drawer-header p,.drawer-body,.narrative-panel p,.narrative-panel dt,.narrative-panel dd{font-size:12px}.drawer-kpis strong{font-size:20px}.drawer-kpis span,.evidence-grid span,.technical-grid span{font-size:10px}.evidence-grid b,.technical-grid b{font-size:12px}.performance-zone{display:grid;gap:7px;padding:7px;border:1px solid var(--line)}.performance-zone+.performance-zone{margin-top:4px}.operational-zone{border-color:#24734b;background:#04140d}.research-zone{border-color:#62558b;background:#0d0b18}.zone-title{display:flex;justify-content:space-between;gap:8px}.zone-title strong{font-size:14px;text-transform:uppercase}.zone-title span{color:var(--muted);font-size:11px}.chart-stack{display:grid}.chart-stack canvas{height:170px;border-bottom:1px solid var(--line)}.trade-log-panel .mini-table{min-width:2200px}
+@media(max-width:1550px){body{font-size:12px}.strategy-monitor-panel .monitor-table td{height:34px}.drawer-header h2{font-size:22px}.command-center .metric-value{font-size:20px}}

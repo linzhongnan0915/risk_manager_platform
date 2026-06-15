@@ -9,7 +9,9 @@ from typing import Any
 import json
 
 
-CONTRACT_VERSION = "1.0.0"
+CONTRACT_VERSION = "2.0.0"
+COMBINED_STRATEGY_ID = "COMBINED_PORTFOLIO"
+MASTER_PORTFOLIO_ID = "MASTER_PORTFOLIO"
 LEGACY_INTERNAL_ID_PREFIXES = ("STRAT_", "PROTO_", "CAND_")
 LEGACY_NAMES = {
     "Liquid Alternative Factor Premia Clone",
@@ -41,7 +43,40 @@ def _strategy_records(shadow: dict[str, Any]) -> list[dict[str, Any]]:
     ordered_ids.extend(strategy_id for strategy_id in pending_details if strategy_id not in executed_ids)
     display_ids = {strategy_id: f"#{index:06d}" for index, strategy_id in enumerate(ordered_ids, start=1)}
 
-    records: list[dict[str, Any]] = []
+    current_underlying_ids = [row["strategy_id"] for row in executed]
+    approved_underlying_ids = current_underlying_ids + [
+        strategy_id for strategy_id in pending_details if strategy_id not in executed_ids
+    ]
+    current_outer_weight = 1.0 / (len(current_underlying_ids) + 1)
+    approved_outer_weight = 1.0 / (len(approved_underlying_ids) + 1)
+    records: list[dict[str, Any]] = [
+        {
+            "internal_id": COMBINED_STRATEGY_ID,
+            "display_id": "#COMBINED",
+            "name": "Combined",
+            "membership_state": "executed",
+            "operational_state": "executed",
+            "effective_from": None,
+            "current_weight": current_outer_weight,
+            "data_status": "DATA_PENDING",
+            "validation_status": "ACTIVE_COMPOSITE",
+            "latest_signal_date": shadow.get("latest_valid_target_position_date"),
+            "daily_return": None,
+            "daily_pnl": None,
+            "cumulative_return": None,
+            "cumulative_pnl": None,
+            "current_drawdown": None,
+            "live_allocation_approved": False,
+            "execution_enabled": False,
+            "research_evidence_available": True,
+            "constituent_internal_ids": current_underlying_ids,
+            "constituent_count": len(current_underlying_ids),
+            "constituent_equal_weight": 1.0 / len(current_underlying_ids),
+            "approved_constituent_internal_ids": approved_underlying_ids,
+            "approved_constituent_count": len(approved_underlying_ids),
+            "approved_constituent_equal_weight": 1.0 / len(approved_underlying_ids),
+        }
+    ]
     for row in executed:
         records.append(
             {
@@ -51,7 +86,7 @@ def _strategy_records(shadow: dict[str, Any]) -> list[dict[str, Any]]:
                 "membership_state": "executed",
                 "operational_state": "executed",
                 "effective_from": None,
-                "current_weight": row.get("sleeve_weight"),
+                "current_weight": current_outer_weight,
                 "data_status": row.get("data_status"),
                 "validation_status": row.get("validation_status"),
                 "latest_signal_date": row.get("latest_signal_date"),
@@ -77,7 +112,7 @@ def _strategy_records(shadow: dict[str, Any]) -> list[dict[str, Any]]:
                 "membership_state": "approved_pending",
                 "operational_state": "approved_pending",
                 "effective_from": details.get("membership_effective_date") or shadow.get("membership_effective_date"),
-                "current_weight": shadow.get("current_equal_weight"),
+                "current_weight": approved_outer_weight,
                 "data_status": "PENDING_EFFECTIVE_DATE",
                 "validation_status": details.get("validation_status"),
                 "latest_signal_date": None,
@@ -105,16 +140,16 @@ def _membership_timeline(bundle: dict[str, Any], strategies: list[dict[str, Any]
             "effective_to": _previous_day(effective_date),
             "state": "executed",
             "member_internal_ids": executed_ids,
-            "n": shadow["previous_active_count"],
-            "equal_weight": shadow["previous_equal_weight"],
+            "n": len(executed_ids),
+            "equal_weight": 1.0 / len(executed_ids),
         },
         {
             "effective_from": effective_date,
             "effective_to": None,
             "state": "approved_pending",
             "member_internal_ids": executed_ids + pending_ids,
-            "n": shadow["current_active_count"],
-            "equal_weight": shadow["current_equal_weight"],
+            "n": len(executed_ids + pending_ids),
+            "equal_weight": 1.0 / len(executed_ids + pending_ids),
         },
     ]
 
@@ -136,8 +171,8 @@ def build_canonical_frontend_contract(bundle: dict[str, Any]) -> dict[str, Any]:
             "committed_local_only": True,
         },
         "portfolio_summary": {
-            "portfolio_id": "COMBINED_PORTFOLIO",
-            "name": "Combined Portfolio",
+            "portfolio_id": MASTER_PORTFOLIO_ID,
+            "name": "Master Portfolio",
             "as_of_date": bundle.get("market_as_of"),
             "start_date": bundle.get("start_date"),
             "nav": latest.get("ending_nav"),
@@ -145,10 +180,12 @@ def build_canonical_frontend_contract(bundle: dict[str, Any]) -> dict[str, Any]:
             "cumulative_pnl": latest.get("cumulative_pnl"),
             "cumulative_return": latest.get("cumulative_return"),
             "current_drawdown": latest.get("current_drawdown"),
-            "current_n": latest.get("active_count"),
-            "current_equal_weight": latest.get("equal_strategy_weight"),
-            "approved_n": shadow.get("current_active_count"),
-            "approved_equal_weight": shadow.get("current_equal_weight"),
+            "current_n": int(latest.get("active_count") or shadow.get("previous_active_count") or 0) + 1,
+            "current_equal_weight": 1.0 / (int(latest.get("active_count") or shadow.get("previous_active_count") or 0) + 1),
+            "approved_n": int(shadow.get("current_active_count") or 0) + 1,
+            "approved_equal_weight": 1.0 / (int(shadow.get("current_active_count") or 0) + 1),
+            "current_underlying_n": int(latest.get("active_count") or shadow.get("previous_active_count") or 0),
+            "approved_underlying_n": int(shadow.get("current_active_count") or 0),
             "data_status": latest.get("data_quality_status"),
             "research_only": True,
             "live_allocation_percent": bundle.get("live_capital_percent"),
@@ -158,7 +195,7 @@ def build_canonical_frontend_contract(bundle: dict[str, Any]) -> dict[str, Any]:
         "membership_timeline": _membership_timeline(bundle, strategies),
         "strategies": strategies,
         "portfolio_daily": portfolio_daily,
-        "strategy_daily": deepcopy(shadow.get("strategy_summary") or []),
+        "strategy_daily": deepcopy(shadow.get("strategy_ledger") or shadow.get("strategy_summary") or []),
         "holdings": deepcopy(shadow.get("holdings") or []),
         "trades": deepcopy(shadow.get("trades") or []),
         "operational_status": {
@@ -233,8 +270,8 @@ def validate_canonical_frontend_contract(contract: dict[str, Any]) -> None:
             raise CanonicalContractError("membership count does not match members")
         if abs(state["n"] * state["equal_weight"] - 1.0) > 1e-8:
             raise CanonicalContractError("membership weights must sum to one")
-    if [state["n"] for state in contract["membership_timeline"]] != [16, 17]:
-        raise CanonicalContractError("expected date-effective N=16 then N=17 membership")
+    if [state["n"] for state in contract["membership_timeline"]] != [17, 18]:
+        raise CanonicalContractError("expected outer portfolio N=17 then N=18 membership")
 
 
 def build_from_path(source_path: Path) -> dict[str, Any]:

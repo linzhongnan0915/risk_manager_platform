@@ -39,28 +39,38 @@ def _digest(path: Path) -> str:
 def test_snapshot_fields_identity_costs_exposure_and_contributor_scale():
     canonical = _canonical()
     snapshot = build_operational_snapshot(canonical, generated_at="2026-06-14T12:00:00+00:00")
-    assert snapshot["snapshot_version"] == "2.0.0"
+    assert snapshot["snapshot_version"] == "3.2.0"
     assert snapshot["official_daily"]["accounting_label"] == "OFFICIAL_DAILY"
     assert snapshot["intraday_estimate"]["written_to_official_ledger"] is False
-    assert [row["display_id"] for row in snapshot["strategies"]] == [f"#{i:06d}" for i in range(1, 18)]
+    assert snapshot["strategies"][0]["display_id"] == "#COMBINED"
+    assert [row["display_id"] for row in snapshot["strategies"][1:]] == [f"#{i:06d}" for i in range(1, 18)]
     assert all(row["display_name"] != row["internal_id"] for row in snapshot["strategies"])
-    assert snapshot["strategies"][0]["display_name"] == "Relative Strength 12-1"
-    assert snapshot["strategies"][0]["last_rebalance"] == "2026-06-04"
+    assert snapshot["strategies"][0]["display_name"] == "Combined"
+    assert snapshot["strategies"][0]["sleeve_weight"] == pytest.approx(1 / 17)
+    assert snapshot["strategies"][0]["constituent_count"] == 16
+    assert snapshot["strategies"][0]["constituent_equal_weight"] == pytest.approx(1 / 16)
+    assert snapshot["strategies"][0]["daily_pnl"] is None
+    assert snapshot["strategies"][0]["cumulative_cost"] is None
+    assert snapshot["strategies"][1]["display_name"] == "Relative Strength 12-1"
+    assert snapshot["strategies"][1]["last_rebalance"] == "2026-06-04"
     assert snapshot["strategies"][-1]["daily_pnl"] is None
     assert snapshot["pending_membership"]["effective_from"] == "2026-06-15"
-    assert len(snapshot["strategies"]) == 17
-    assert snapshot["combined_portfolio_strategy"]["display_id"] == "#PORTFOLIO"
-    assert snapshot["combined_portfolio_strategy"]["membership_state"] == "aggregate"
-    assert snapshot["combined_portfolio_strategy"]["internal_id"] not in {
-        row["internal_id"] for row in snapshot["strategies"]
-    }
+    assert len(snapshot["strategies"]) == 18
+    assert sum(row["membership_state"] == "executed" for row in snapshot["strategies"]) == 17
     assert snapshot["strategies"][-1]["display_name"] == "Low Intraday Range & Open-Close Correlation"
     assert snapshot["operational_universe"]["held_ticker_count"] == 222
     assert snapshot["operational_universe"]["operational_pricing_universe_size"] is None
     assert snapshot["strategy_reconciliation"]["daily_pnl_residual"] == pytest.approx(0, abs=1e-8)
     assert snapshot["strategy_reconciliation"]["cumulative_pnl_residual"] == pytest.approx(0, abs=1e-8)
+    assert snapshot["cost_reconciliation"]["trade_row_count"] == 1360
+    assert snapshot["cost_reconciliation"]["trade_row_total"] == pytest.approx(666.2656485968412)
+    assert snapshot["cost_reconciliation"]["strategy_daily_total"] == pytest.approx(666.2656485968412)
+    assert snapshot["cost_reconciliation"]["portfolio_daily_total"] == pytest.approx(666.2656485968413)
+    assert snapshot["cost_reconciliation"]["trade_to_portfolio_residual"] == pytest.approx(0, abs=1e-8)
+    assert snapshot["cost_reconciliation"]["status"] == "RECONCILED"
+    assert snapshot["cost_reconciliation"]["excluded_rows"] == 0
 
-    for strategy in snapshot["strategies"][:-1]:
+    for strategy in snapshot["strategies"][1:-1]:
         holdings = [row for row in snapshot["holdings"] if row["strategy_id"] == strategy["internal_id"]]
         trades = [row for row in snapshot["trades"] if row["strategy_id"] == strategy["internal_id"]]
         assert strategy["holdings_count"] == len(holdings)
@@ -69,11 +79,26 @@ def test_snapshot_fields_identity_costs_exposure_and_contributor_scale():
         assert strategy["gross_exposure"] == pytest.approx(sum(abs(float(row["target_weight"])) for row in holdings))
         assert strategy["net_exposure"] == pytest.approx(sum(float(row["target_weight"]) for row in holdings))
         assert strategy["cumulative_cost"] == pytest.approx(sum(float(row["transaction_cost_amount"]) for row in trades))
+        assert strategy["observation_count"] > 1
+        assert len([row for row in snapshot["strategy_daily"] if row["strategy_id"] == strategy["internal_id"]]) == strategy["observation_count"]
 
     visible = snapshot["top_contributors"] + snapshot["top_detractors"]
     denominator = max(abs(row["daily_pnl"]) for row in visible)
     assert max(row["bar_width_percent"] for row in visible) == pytest.approx(100)
     assert all(row["bar_width_percent"] == pytest.approx(abs(row["daily_pnl"]) / denominator * 100) for row in visible)
+
+
+def test_paper_execution_fields_use_real_reference_price_and_five_bps_cost():
+    snapshot = build_operational_snapshot(_canonical())
+    trade = snapshot["trades"][0]
+    assert trade["quantity"] == trade["simulated_quantity"]
+    assert trade["reference_execution_price"] == trade["simulated_execution_price"]
+    assert trade["notional"] == trade["simulated_notional"]
+    assert trade["total_cost"] == pytest.approx(trade["notional"] * 0.0005)
+    assert (trade["buy_cost"] is None) != (trade["sell_cost"] is None)
+    assert trade["status"] == "Completed Paper Fill"
+    assert trade["fill_type"] == "Paper Fill"
+    assert trade["brokerage_fill"] == "No Live Brokerage Fill"
 
 
 def test_refresh_changes_snapshot_preserves_official_ledger_and_failure_keeps_good(tmp_path: Path):
@@ -133,7 +158,7 @@ def test_decisions_persist_without_rewriting_historical_ledger(tmp_path: Path):
     approve = persist_decision(root, {"action": "APPROVE", "reviewer": "RM", "rationale": "Reviewed"})
     assert approve["execution_authorized"] is False
     assert approve["environment"] == "OPERATIONAL"
-    weights = {row["internal_id"]: 1 / 17 for row in _canonical()["strategies"]}
+    weights = {row["internal_id"]: 1 / 18 for row in _canonical()["strategies"]}
     modify = persist_decision(
         root,
         {"action": "MODIFY", "reviewer": "RM", "rationale": "Equal future sleeves", "new_proposed_weights": weights},
