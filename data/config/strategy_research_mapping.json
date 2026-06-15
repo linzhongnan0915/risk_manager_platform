@@ -257,7 +257,7 @@
       "blocker": "Research artifact is connected; labels remain research-only and are not operational execution evidence."
     },
     "WQ_ALPHA_018": {
-      "display_id": "#000017",
+      "display_id": "#000018",
       "strategy_name": "WQ Alpha 018",
       "registry_entry": null,
       "research_summary_artifact": "data/research/canonical/WQ_ALPHA_018/summary.json",

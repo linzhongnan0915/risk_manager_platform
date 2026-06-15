@@ -39,9 +39,15 @@ def _strategy_records(shadow: dict[str, Any]) -> list[dict[str, Any]]:
     executed = shadow.get("strategy_summary") or []
     executed_ids = {row["strategy_id"] for row in executed}
     pending_details = shadow.get("strategy_details") or {}
-    ordered_ids = [row["strategy_id"] for row in executed]
-    ordered_ids.extend(strategy_id for strategy_id in pending_details if strategy_id not in executed_ids)
-    display_ids = {strategy_id: f"#{index:06d}" for index, strategy_id in enumerate(ordered_ids, start=1)}
+    display_ids = {
+        row["strategy_id"]: f"#{index:06d}"
+        for index, row in enumerate(executed, start=1)
+    }
+    for index, strategy_id in enumerate(
+        (strategy_id for strategy_id in pending_details if strategy_id not in executed_ids),
+        start=len(executed) + 2,
+    ):
+        display_ids[strategy_id] = f"#{index:06d}"
 
     current_underlying_ids = [row["strategy_id"] for row in executed]
     approved_underlying_ids = current_underlying_ids + [

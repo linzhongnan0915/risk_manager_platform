@@ -41,17 +41,19 @@ def _digest(path: Path) -> str:
 def test_snapshot_fields_identity_costs_exposure_and_contributor_scale():
     canonical = _canonical()
     snapshot = build_operational_snapshot(canonical, generated_at="2026-06-14T12:00:00+00:00")
-    assert snapshot["snapshot_version"] == "3.6.0"
+    assert snapshot["snapshot_version"] == "3.6.1"
     assert snapshot["official_daily"]["accounting_label"] == "OFFICIAL_DAILY"
     assert snapshot["intraday_estimate"]["written_to_official_ledger"] is False
     assert snapshot["strategies"][0]["display_id"] == "#COMBINED"
-    assert [row["display_id"] for row in snapshot["strategies"][1:]] == [f"#{i:06d}" for i in range(1, 18)]
+    assert [row["display_id"] for row in snapshot["strategies"][1:-1]] == [f"#{i:06d}" for i in range(1, 17)]
+    assert snapshot["strategies"][-1]["display_id"] == "#000018"
     assert all(row["display_name"] != row["internal_id"] for row in snapshot["strategies"])
     assert snapshot["strategies"][0]["display_name"] == "Combined"
-    assert snapshot["strategies"][0]["sleeve_weight"] == pytest.approx(1 / 17)
+    assert snapshot["strategies"][0]["sleeve_weight"] == pytest.approx(1 / 18)
     assert snapshot["strategies"][0]["constituent_count"] == 16
     assert snapshot["strategies"][0]["constituent_equal_weight"] == pytest.approx(1 / 16)
-    assert snapshot["strategies"][0]["daily_pnl"] is None
+    assert snapshot["strategies"][0]["daily_pnl"] is not None
+    assert snapshot["strategies"][0]["data_status"] == "DERIVED_OPERATIONAL_LEDGER"
     assert snapshot["strategies"][0]["cumulative_cost"] is None
     assert snapshot["strategies"][1]["display_name"] == "Relative Strength 12-1"
     assert snapshot["strategies"][1]["last_rebalance"] == "2026-06-10"
@@ -71,7 +73,8 @@ def test_snapshot_fields_identity_costs_exposure_and_contributor_scale():
     assert snapshot["cost_reconciliation"]["trade_to_portfolio_residual"] == pytest.approx(0, abs=1e-8)
     assert snapshot["cost_reconciliation"]["status"] == "RECONCILED"
     assert snapshot["cost_reconciliation"]["excluded_rows"] == 0
-    assert snapshot["capital_reconciliation"]["starting_capital_per_sleeve"] == pytest.approx(1_000_000 / 17)
+    assert snapshot["capital_reconciliation"]["starting_capital_per_sleeve"] == pytest.approx(1_000_000 / 18)
+    assert snapshot["capital_reconciliation"]["top_level_active_sleeves"] == 18
     assert snapshot["initial_execution_validation"]["status"] == "RECONSTRUCTED_PAPER_BACKFILL"
     assert snapshot["initial_execution_validation"]["signal_as_of_date"] is None
     selected = snapshot["strategy_cost_reconciliation"]["C3A1_002"]
@@ -90,7 +93,7 @@ def test_snapshot_fields_identity_costs_exposure_and_contributor_scale():
         assert strategy["observation_count"] > 1
         assert len([row for row in snapshot["strategy_daily"] if row["strategy_id"] == strategy["internal_id"]]) == strategy["observation_count"]
         history = [row for row in snapshot["strategy_daily"] if row["strategy_id"] == strategy["internal_id"]]
-        assert history[0]["beginning_sleeve_nav"] == pytest.approx(1_000_000 / 17)
+        assert history[0]["beginning_sleeve_nav"] == pytest.approx(1_000_000 / 18)
         assert strategy["current_drawdown"] == pytest.approx(history[-1]["current_drawdown"])
         assert strategy["max_drawdown"] == pytest.approx(min(row["current_drawdown"] for row in history))
 
@@ -287,7 +290,7 @@ def test_portfolio_start_dates_are_derived_and_accounting_is_unchanged():
     assert snapshot["portfolio_dates"]["reconstructed_portfolio_start_date"] == "2026-06-03"
     assert snapshot["portfolio_dates"]["verified_shadow_portfolio_start_date"] is None
     assert snapshot["portfolio_summary"]["verified_shadow_start_label"] == "Not Yet Established"
-    assert snapshot["capital_reconciliation"]["starting_capital_per_sleeve"] == pytest.approx(1_000_000 / 17)
+    assert snapshot["capital_reconciliation"]["starting_capital_per_sleeve"] == pytest.approx(1_000_000 / 18)
     assert snapshot["cost_reconciliation"]["portfolio_daily_total"] == pytest.approx(666.2656485968413)
 
 

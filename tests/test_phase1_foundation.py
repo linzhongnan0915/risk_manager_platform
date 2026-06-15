@@ -63,10 +63,10 @@ def test_strategy_identifiers_are_stable_and_names_remain_separate():
     strategies = contract()["strategies"]
     assert strategies[0]["internal_id"] == "COMBINED_PORTFOLIO"
     assert strategies[0]["display_id"] == "#COMBINED"
-    assert [row["display_id"] for row in strategies[1:]] == [f"#{index:06d}" for index in range(1, 18)]
+    assert [row["display_id"] for row in strategies[1:-1]] == [f"#{index:06d}" for index in range(1, 17)]
     assert all(row["internal_id"] != row["name"] for row in strategies)
     assert strategies[-1]["internal_id"] == "WQ_ALPHA_018"
-    assert strategies[-1]["display_id"] == "#000017"
+    assert strategies[-1]["display_id"] == "#000018"
 
 
 def test_missing_values_remain_missing_and_display_only_normalizes_negative_zero():
@@ -190,7 +190,7 @@ def test_strategy_monitor_dense_registry_filters_drawer_and_refresh_state():
     assert ".monitor-table th{position:sticky" in css
     assert ".monitor-table tbody tr.selected" in css
     assert ".detail-drawer{width:min(560px,96vw)" in css
-    assert 'values?commandSpark(values,tone):""' in app
+    assert "Array.isArray(values)&&values.length>1?commandSpark(values,tone)" in app
     assert "flat=[1,1,1,1,1]" not in app
     assert "Operational Records" in app
     assert "Verified Shadow-Live Start" in app
@@ -209,7 +209,7 @@ def test_shared_kpi_cards_do_not_render_decorative_sparklines():
     assert "Array.isArray(values) && values.length > 1 ? spark" in components
     assert "variant:i" not in app
     assert "Current cross-section, not a time series" in app
-    assert "values?commandSpark(values,tone)" in app
+    assert "Array.isArray(values)&&values.length>1?commandSpark(values,tone)" in app
 
 
 def test_strategy_detail_tabs_are_data_bound_and_gate_incomplete_wq():

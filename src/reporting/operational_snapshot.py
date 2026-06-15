@@ -17,10 +17,10 @@ from src.reporting.strategy_research_artifacts import load_strategy_research_art
 from src.strategies.display_metadata import strategy_display_metadata
 
 
-SNAPSHOT_VERSION = "3.6.0"
+SNAPSHOT_VERSION = "3.6.1"
 REFRESH_INTERVAL_SECONDS = 300
 INITIAL_SHADOW_CAPITAL = 1_000_000.0
-TOP_LEVEL_ACTIVE_SLEEVES = 17
+TOP_LEVEL_ACTIVE_SLEEVES = 18
 INITIAL_SLEEVE_CAPITAL = INITIAL_SHADOW_CAPITAL / TOP_LEVEL_ACTIVE_SLEEVES
 PROVENANCE_STATES = {
     "VERIFIED_SHADOW_EXECUTION",
@@ -132,7 +132,7 @@ def _correct_strategy_history(rows: list[dict[str, Any]]) -> list[dict[str, Any]
         nav = beginning + daily_pnl
         peak = max(peak, nav)
         row.update({
-            "capital_basis": "TOP_LEVEL_17_SLEEVE_ANALYTICS_CORRECTION",
+            "capital_basis": "TOP_LEVEL_18_SLEEVE_ANALYTICS_CORRECTION",
             "beginning_sleeve_nav": beginning,
             "ending_sleeve_nav": nav,
             "daily_pnl": daily_pnl,
@@ -144,6 +144,66 @@ def _correct_strategy_history(rows: list[dict[str, Any]]) -> list[dict[str, Any]
         })
         corrected.append(row)
     return corrected
+
+
+def _combined_strategy_history(
+    histories_by_id: dict[str, list[dict[str, Any]]],
+    member_ids: list[str],
+) -> list[dict[str, Any]]:
+    """Derive Combined from ordinary operational net returns without adding trade cost rows."""
+    members = [strategy_id for strategy_id in member_ids if strategy_id in histories_by_id]
+    if not members:
+        return []
+    rows_by_date: dict[str, dict[str, dict[str, Any]]] = {}
+    for strategy_id in members:
+        for row in histories_by_id[strategy_id]:
+            if row.get("date") and row.get("net_return") is not None:
+                rows_by_date.setdefault(row["date"], {})[strategy_id] = row
+    nav = INITIAL_SLEEVE_CAPITAL
+    peak = nav
+    derived = []
+    for date_value in sorted(rows_by_date):
+        member_rows = rows_by_date[date_value]
+        if len(member_rows) != len(members):
+            continue
+        beginning = nav
+        net_return = sum(float(row["net_return"]) for row in member_rows.values()) / len(members)
+        daily_pnl = beginning * net_return
+        nav = beginning + daily_pnl
+        peak = max(peak, nav)
+        provenance_counts = {
+            state: sum(row.get("execution_provenance") == state for row in member_rows.values())
+            for state in PROVENANCE_STATES
+        }
+        provenance = (
+            "RECONSTRUCTED_PAPER_BACKFILL"
+            if provenance_counts["RECONSTRUCTED_PAPER_BACKFILL"] == len(members)
+            else "INVALID_EXECUTION_RECORD"
+        )
+        derived.append(
+            {
+                "strategy_id": "COMBINED_PORTFOLIO",
+                "date": date_value,
+                "record_label": "DERIVED_FROM_ORDINARY_OPERATIONAL_LEDGERS",
+                "execution_provenance": provenance,
+                "execution_provenance_label": PROVENANCE_LABELS[provenance],
+                "capital_basis": "TOP_LEVEL_18_DERIVED_COMBINED_OPERATIONAL_LEDGER",
+                "beginning_sleeve_nav": beginning,
+                "ending_sleeve_nav": nav,
+                "gross_return": net_return,
+                "transaction_cost": None,
+                "daily_pnl": daily_pnl,
+                "net_return": net_return,
+                "cumulative_pnl": nav - INITIAL_SLEEVE_CAPITAL,
+                "cumulative_return": nav / INITIAL_SLEEVE_CAPITAL - 1,
+                "running_peak": peak,
+                "current_drawdown": nav / peak - 1,
+                "constituent_count": len(members),
+                "member_internal_ids": members,
+                "cost_treatment": "Derived from ordinary strategy net returns; no separate Combined trade ledger and no cost double count.",
+            }
+        )
+    return derived
 
 
 def _last_rebalance(strategy_id: str, trades: list[dict[str, Any]], first_record_date: str | None) -> str | None:
@@ -326,6 +386,19 @@ def build_operational_snapshot(
         for strategy_id, rows in raw_history_by_id.items()
         for row in _correct_strategy_history(rows)
     ]
+    corrected_history_by_id: dict[str, list[dict]] = {}
+    for row in strategy_daily:
+        corrected_history_by_id.setdefault(row["strategy_id"], []).append(row)
+    combined_source = next(
+        (row for row in canonical["strategies"] if row.get("internal_id") == "COMBINED_PORTFOLIO"),
+        {},
+    )
+    combined_member_ids = [
+        strategy_id
+        for strategy_id in combined_source.get("constituent_internal_ids", [])
+        if strategy_id != "COMBINED_PORTFOLIO" and strategy_id != "WQ_ALPHA_018"
+    ]
+    strategy_daily.extend(_combined_strategy_history(corrected_history_by_id, combined_member_ids))
     daily_by_id = {row["strategy_id"]: row for row in strategy_daily}
     history_by_id: dict[str, list[dict]] = {}
     for row in strategy_daily:
@@ -393,7 +466,7 @@ def build_operational_snapshot(
         strategy_record = {
                 **deepcopy(source),
                 **metadata_by_id[internal_id],
-                "sleeve_weight": source.get("current_weight"),
+                "sleeve_weight": None if source.get("membership_state") == "approved_pending" else 1 / TOP_LEVEL_ACTIVE_SLEEVES,
                 "combined_portfolio_contribution": None,
                 "initial_sleeve_capital": INITIAL_SLEEVE_CAPITAL,
                 "first_reconstructed_record_date": first_reconstructed,
@@ -443,9 +516,19 @@ def build_operational_snapshot(
                 "intraday_estimated_pnl": strategy_intraday.get(internal_id),
                 "research_evidence": deepcopy(research_by_id.get(internal_id)),
             }
+        if internal_id == "COMBINED_PORTFOLIO" and strategy_history:
+            strategy_record.update(
+                {
+                    "data_status": "DERIVED_OPERATIONAL_LEDGER",
+                    "daily_cost": None,
+                    "cumulative_cost": None,
+                    "cost_treatment": strategy_history[-1].get("cost_treatment"),
+                }
+            )
         if internal_id == wq_gate["strategy_id"]:
             strategy_record["admission_gate"] = deepcopy(wq_gate)
             strategy_record["exact_blocker"] = wq_gate["exact_blocker"]
+            strategy_record["proposed_post_admission_sleeve_weight"] = 1 / 19
         strategies.append(strategy_record)
         strategies[-1]["max_drawdown"] = _max_drawdown(
             [{"current_drawdown": row.get("current_drawdown")} for row in strategy_history]
@@ -610,12 +693,12 @@ def build_operational_snapshot(
             "top_level_active_sleeves": TOP_LEVEL_ACTIVE_SLEEVES,
             "top_level_sleeve_weight": 1 / TOP_LEVEL_ACTIVE_SLEEVES,
             "starting_capital_per_sleeve": INITIAL_SLEEVE_CAPITAL,
-            "combined_internal_constituents": 16,
-            "combined_internal_weight": 1 / 16,
+            "combined_internal_constituents": len(combined_member_ids),
+            "combined_internal_weight": 1 / len(combined_member_ids) if combined_member_ids else None,
             "combined_starting_capital": INITIAL_SLEEVE_CAPITAL,
             "portfolio_ending_nav": official["nav"],
             "portfolio_residual": None,
-            "basis": "Top-level strategy analytics corrected from legacy 1/16 backfill to canonical 1/17; raw ledger remains immutable evidence.",
+            "basis": "Top-level strategy analytics use 18 current top-level sleeves. Combined is derived from ordinary operational net-return ledgers without a separate trade ledger.",
         },
         "strategy_cost_reconciliation": strategy_cost_reconciliation,
         "operational_status": deepcopy(canonical["operational_status"]),
