@@ -17,12 +17,25 @@ from src.reporting.strategy_research_artifacts import load_strategy_research_art
 from src.strategies.display_metadata import strategy_display_metadata
 
 
-SNAPSHOT_VERSION = "3.3.0"
+SNAPSHOT_VERSION = "3.4.0"
 REFRESH_INTERVAL_SECONDS = 300
-INITIAL_ESTABLISHMENT_DATE = "2026-06-04"
 INITIAL_SHADOW_CAPITAL = 1_000_000.0
 TOP_LEVEL_ACTIVE_SLEEVES = 17
 INITIAL_SLEEVE_CAPITAL = INITIAL_SHADOW_CAPITAL / TOP_LEVEL_ACTIVE_SLEEVES
+PROVENANCE_STATES = {
+    "VERIFIED_SHADOW_EXECUTION",
+    "RECONSTRUCTED_PAPER_BACKFILL",
+    "PENDING_EXECUTION",
+    "PRE_OPERATIONAL",
+    "INVALID_EXECUTION_RECORD",
+}
+PROVENANCE_LABELS = {
+    "VERIFIED_SHADOW_EXECUTION": "Shadow Execution / Paper Fill",
+    "RECONSTRUCTED_PAPER_BACKFILL": "Reconstructed Paper Record / Retrospective Paper Backfill",
+    "PENDING_EXECUTION": "Pending Execution",
+    "PRE_OPERATIONAL": "Pre-Operational",
+    "INVALID_EXECUTION_RECORD": "Invalid Execution Record",
+}
 
 
 def _read_json(path: Path, default: Any) -> Any:
@@ -74,6 +87,35 @@ def _max_drawdown(rows: list[dict[str, Any]]) -> float | None:
     return min(values) if values else None
 
 
+def classify_execution_provenance(row: dict[str, Any]) -> str:
+    """Classify from source evidence, never from a presentation label alone."""
+    record_label = row.get("record_label")
+    if record_label == "RETROSPECTIVE_PAPER_BACKFILL":
+        return "RECONSTRUCTED_PAPER_BACKFILL"
+    if row.get("data_status") == "PENDING_EXECUTION" or not row.get("execution_date") and row.get("expected_execution_date"):
+        return "PENDING_EXECUTION"
+    signal_as_of = row.get("signal_as_of_date") or row.get("signal_date")
+    data_cutoff = row.get("data_cutoff") or row.get("signal_generated_at")
+    target_effective = row.get("target_effective_date")
+    execution_date = row.get("execution_date") or row.get("date")
+    convention = row.get("execution_convention")
+    price_source = row.get("execution_price_source") or row.get("reference_price_source")
+    complete = all((signal_as_of, data_cutoff, target_effective, execution_date, convention, price_source))
+    if complete and str(signal_as_of) < str(execution_date) and str(data_cutoff) < str(execution_date):
+        return "VERIFIED_SHADOW_EXECUTION"
+    return "INVALID_EXECUTION_RECORD"
+
+
+def _first_date(rows: list[dict[str, Any]], *, status: str | None = None) -> str | None:
+    dates = [
+        row.get("date") or row.get("execution_date")
+        for row in rows
+        if (status is None or row.get("execution_provenance") == status)
+        and (row.get("date") or row.get("execution_date"))
+    ]
+    return min(dates) if dates else None
+
+
 def _correct_strategy_history(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Rebuild operational analytics from the correct independent top-level sleeve capital."""
     nav = INITIAL_SLEEVE_CAPITAL
@@ -81,6 +123,8 @@ def _correct_strategy_history(rows: list[dict[str, Any]]) -> list[dict[str, Any]
     corrected = []
     for source in sorted(rows, key=lambda row: row.get("date") or ""):
         row = deepcopy(source)
+        row["execution_provenance"] = classify_execution_provenance(row)
+        row["execution_provenance_label"] = PROVENANCE_LABELS[row["execution_provenance"]]
         beginning = nav
         gross_pnl = float(row.get("gross_return") or 0) * beginning
         cost = float(row.get("transaction_cost") or 0)
@@ -102,7 +146,7 @@ def _correct_strategy_history(rows: list[dict[str, Any]]) -> list[dict[str, Any]
     return corrected
 
 
-def _last_rebalance(strategy_id: str, trades: list[dict[str, Any]]) -> str:
+def _last_rebalance(strategy_id: str, trades: list[dict[str, Any]], first_record_date: str | None) -> str | None:
     dates = sorted(
         {
             row["execution_date"]
@@ -112,7 +156,7 @@ def _last_rebalance(strategy_id: str, trades: list[dict[str, Any]]) -> str:
             and abs(float(row.get("delta_weight") or 0)) > 0
         }
     )
-    return dates[-1] if len(dates) > 1 else INITIAL_ESTABLISHMENT_DATE
+    return dates[-1] if dates else first_record_date
 
 
 def _official_contributors(strategies: list[dict[str, Any]], limit: int = 4) -> tuple[list[dict], list[dict]]:
@@ -167,7 +211,12 @@ def build_operational_snapshot(
 ) -> dict[str, Any]:
     """Build the API snapshot while keeping official and intraday accounting separate."""
     generated = generated_at or datetime.now(timezone.utc).isoformat()
-    portfolio_daily = deepcopy(canonical["portfolio_daily"])
+    portfolio_daily = []
+    for source_row in canonical["portfolio_daily"]:
+        row = deepcopy(source_row)
+        row["execution_provenance"] = classify_execution_provenance(row)
+        row["execution_provenance_label"] = PROVENANCE_LABELS[row["execution_provenance"]]
+        portfolio_daily.append(row)
     trades = []
     for source_trade in canonical["trades"]:
         trade = deepcopy(source_trade)
@@ -186,6 +235,11 @@ def build_operational_snapshot(
                 "brokerage_fill": "No Live Brokerage Fill",
             }
         )
+        trade["execution_provenance"] = classify_execution_provenance(trade)
+        trade["execution_provenance_label"] = PROVENANCE_LABELS[trade["execution_provenance"]]
+        if trade["execution_provenance"] != "VERIFIED_SHADOW_EXECUTION":
+            trade["status"] = trade["execution_provenance"].replace("_", " ").title()
+            trade["fill_type"] = "No Verified Paper Fill"
         trades.append(trade)
     holdings = _current_holdings(canonical["holdings"])
     metadata = strategy_display_metadata(canonical["strategies"])
@@ -212,20 +266,57 @@ def build_operational_snapshot(
         holding_by_id.setdefault(row["strategy_id"], []).append(row)
 
     strategy_intraday = (intraday or {}).get("strategy_contribution") or {}
+    portfolio_dates = {
+        "reconstructed_portfolio_start_date": _first_date(
+            portfolio_daily, status="RECONSTRUCTED_PAPER_BACKFILL"
+        ),
+        "verified_shadow_portfolio_start_date": _first_date(
+            portfolio_daily, status="VERIFIED_SHADOW_EXECUTION"
+        ),
+    }
+    as_of_date = canonical["portfolio_summary"].get("as_of_date")
+    membership_effective_by_id: dict[str, str] = {}
+    for state in canonical.get("membership_timeline") or []:
+        for strategy_id in state.get("member_internal_ids") or []:
+            effective = state.get("effective_from")
+            if effective and (
+                strategy_id not in membership_effective_by_id
+                or effective < membership_effective_by_id[strategy_id]
+            ):
+                membership_effective_by_id[strategy_id] = effective
     strategies = []
     for source in canonical["strategies"]:
         internal_id = source["internal_id"]
-        daily = daily_by_id.get(internal_id, {})
+        all_strategy_history = history_by_id.get(internal_id, [])
+        first_reconstructed = _first_date(all_strategy_history, status="RECONSTRUCTED_PAPER_BACKFILL")
+        first_verified = _first_date(all_strategy_history, status="VERIFIED_SHADOW_EXECUTION")
+        membership_effective = source.get("effective_from") or membership_effective_by_id.get(internal_id)
+        strategy_effective = (
+            membership_effective
+            or first_reconstructed
+            or first_verified
+            or (portfolio_dates["reconstructed_portfolio_start_date"] if internal_id == "COMBINED_PORTFOLIO" else None)
+        )
+        strategy_history = [
+            row for row in all_strategy_history
+            if not strategy_effective or (row.get("date") and row["date"] >= strategy_effective)
+        ]
+        daily = strategy_history[-1] if strategy_history else {}
         current = holding_by_id.get(internal_id, [])
         current_weights = [float(row.get("target_weight") or 0) for row in current]
         strategy_trades = trade_by_id.get(internal_id, [])
-        strategy_history = history_by_id.get(internal_id, [])
         latest_execution = max((row.get("execution_date") or "" for row in strategy_trades), default=None)
         daily_cost = sum(
             float(row.get("transaction_cost_amount") or 0)
             for row in strategy_trades
             if row.get("execution_date") == latest_execution
         ) if latest_execution else None
+        if strategy_effective and as_of_date and strategy_effective > as_of_date:
+            current_operational_status = "PRE_OPERATIONAL"
+        elif strategy_history:
+            current_operational_status = strategy_history[-1]["execution_provenance"]
+        else:
+            current_operational_status = "PENDING_EXECUTION"
         strategies.append(
             {
                 **deepcopy(source),
@@ -233,6 +324,12 @@ def build_operational_snapshot(
                 "sleeve_weight": source.get("current_weight"),
                 "combined_portfolio_contribution": None,
                 "initial_sleeve_capital": INITIAL_SLEEVE_CAPITAL,
+                "first_reconstructed_record_date": first_reconstructed,
+                "first_verified_shadow_execution_date": first_verified,
+                "strategy_effective_date": strategy_effective,
+                "membership_effective_date": membership_effective,
+                "current_operational_status": current_operational_status,
+                "current_operational_label": PROVENANCE_LABELS[current_operational_status],
                 "ending_nav": daily.get("ending_sleeve_nav"),
                 "daily_return": daily.get("net_return"),
                 "daily_pnl": daily.get("daily_pnl"),
@@ -268,7 +365,7 @@ def build_operational_snapshot(
                 "last_signal": source.get("latest_signal_date"),
                 "last_rebalance": (
                     None if source.get("data_status") == "DATA_PENDING"
-                    else _last_rebalance(internal_id, trades)
+                    else _last_rebalance(internal_id, trades, _first_date(strategy_history))
                 ),
                 "last_execution": latest_execution,
                 "intraday_estimated_pnl": strategy_intraday.get(internal_id),
@@ -280,6 +377,12 @@ def build_operational_snapshot(
         )
 
     top_contributors, top_detractors = _official_contributors(strategies)
+    effective_by_id = {row["internal_id"]: row.get("strategy_effective_date") for row in strategies}
+    strategy_daily = [
+        row for row in strategy_daily
+        if not effective_by_id.get(row["strategy_id"])
+        or row.get("date") >= effective_by_id[row["strategy_id"]]
+    ]
     latest = portfolio_daily[-1] if portfolio_daily else {}
     official = {
         "accounting_label": "OFFICIAL_DAILY",
@@ -313,6 +416,9 @@ def build_operational_snapshot(
     portfolio_summary = deepcopy(canonical["portfolio_summary"])
     portfolio_summary.update(
         {
+            "reconstructed_portfolio_start_date": portfolio_dates["reconstructed_portfolio_start_date"],
+            "verified_shadow_portfolio_start_date": portfolio_dates["verified_shadow_portfolio_start_date"],
+            "verified_shadow_start_label": portfolio_dates["verified_shadow_portfolio_start_date"] or "Not Yet Established",
             "official_daily_nav": official["nav"],
             "official_daily_pnl": official["daily_net_pnl"],
             "intraday_estimated_nav": intraday_estimate["estimated_nav"],
@@ -341,7 +447,11 @@ def build_operational_snapshot(
     for strategy in strategies:
         strategy_id = strategy["internal_id"]
         selected_trades = trade_by_id.get(strategy_id, [])
-        selected_history = history_by_id.get(strategy_id, [])
+        selected_history = [
+            row for row in history_by_id.get(strategy_id, [])
+            if not strategy.get("strategy_effective_date")
+            or row.get("date") >= strategy["strategy_effective_date"]
+        ]
         trade_total = sum(float(row.get("total_cost") or 0) for row in selected_trades)
         ledger_total = sum(float(row.get("transaction_cost") or 0) for row in selected_history)
         strategy_cost_reconciliation[strategy_id] = {
@@ -388,7 +498,7 @@ def build_operational_snapshot(
         "portfolio_daily": portfolio_daily,
         "strategy_daily": strategy_daily,
         "initial_execution_validation": {
-            "status": "FAIL",
+            "status": "RECONSTRUCTED_PAPER_BACKFILL",
             "signal_as_of_date": None,
             "required_signal_as_of_date": "2026-06-03",
             "signal_generated_at": None,
@@ -401,8 +511,24 @@ def build_operational_snapshot(
             "quantity": None,
             "notional": None,
             "transaction_cost": None,
-            "blocker": "Initial 2026-06-04 ledger rows are RETROSPECTIVE_PAPER_BACKFILL with blank signal_date and latest_signal_date=2026-06-04; no initial trade/reference-price artifact exists.",
+            "blocker": "Initial record is a Reconstructed Paper Record / Retrospective Paper Backfill with blank signal_date and no initial trade/reference-price artifact.",
         },
+        "execution_provenance": {
+            "allowed_states": sorted(PROVENANCE_STATES),
+            "strategy_record_counts": {
+                state: sum(row.get("execution_provenance") == state for row in strategy_daily)
+                for state in sorted(PROVENANCE_STATES)
+            },
+            "portfolio_record_counts": {
+                state: sum(row.get("execution_provenance") == state for row in portfolio_daily)
+                for state in sorted(PROVENANCE_STATES)
+            },
+            "trade_record_counts": {
+                state: sum(row.get("execution_provenance") == state for row in trades)
+                for state in sorted(PROVENANCE_STATES)
+            },
+        },
+        "portfolio_dates": portfolio_dates,
         "capital_reconciliation": {
             "initial_shadow_capital": INITIAL_SHADOW_CAPITAL,
             "top_level_active_sleeves": TOP_LEVEL_ACTIVE_SLEEVES,

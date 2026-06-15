@@ -156,7 +156,7 @@ def strategy_display_metadata(strategies: list[dict[str, Any]]) -> list[dict[str
                 ),
                 "universe": detail.get("universe") or "Operational pricing universe",
                 "rebalance_convention": "Every 20 observations, strategy-specific frozen rule",
-                "execution_convention": "NEXT_OPEN_TO_OPEN Paper Execution using market reference prices; No Live Brokerage Fill",
+                "execution_convention": "NEXT_OPEN_TO_OPEN record; execution provenance status controls verification label; No Live Brokerage Fill",
                 "evidence_reference": detail.get("evidence_reference"),
                 "status": row["membership_state"],
                 "effective_date": row.get("effective_from"),

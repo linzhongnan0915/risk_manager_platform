@@ -10,6 +10,7 @@ import pytest
 
 from src.reporting.operational_snapshot import (
     build_operational_snapshot,
+    classify_execution_provenance,
     persist_decision,
     refresh_operational_snapshot,
     snapshot_refresh_lock,
@@ -40,7 +41,7 @@ def _digest(path: Path) -> str:
 def test_snapshot_fields_identity_costs_exposure_and_contributor_scale():
     canonical = _canonical()
     snapshot = build_operational_snapshot(canonical, generated_at="2026-06-14T12:00:00+00:00")
-    assert snapshot["snapshot_version"] == "3.3.0"
+    assert snapshot["snapshot_version"] == "3.4.0"
     assert snapshot["official_daily"]["accounting_label"] == "OFFICIAL_DAILY"
     assert snapshot["intraday_estimate"]["written_to_official_ledger"] is False
     assert snapshot["strategies"][0]["display_id"] == "#COMBINED"
@@ -53,7 +54,7 @@ def test_snapshot_fields_identity_costs_exposure_and_contributor_scale():
     assert snapshot["strategies"][0]["daily_pnl"] is None
     assert snapshot["strategies"][0]["cumulative_cost"] is None
     assert snapshot["strategies"][1]["display_name"] == "Relative Strength 12-1"
-    assert snapshot["strategies"][1]["last_rebalance"] == "2026-06-04"
+    assert snapshot["strategies"][1]["last_rebalance"] == "2026-06-10"
     assert snapshot["strategies"][-1]["daily_pnl"] is None
     assert snapshot["pending_membership"]["effective_from"] == "2026-06-15"
     assert len(snapshot["strategies"]) == 18
@@ -71,7 +72,7 @@ def test_snapshot_fields_identity_costs_exposure_and_contributor_scale():
     assert snapshot["cost_reconciliation"]["status"] == "RECONCILED"
     assert snapshot["cost_reconciliation"]["excluded_rows"] == 0
     assert snapshot["capital_reconciliation"]["starting_capital_per_sleeve"] == pytest.approx(1_000_000 / 17)
-    assert snapshot["initial_execution_validation"]["status"] == "FAIL"
+    assert snapshot["initial_execution_validation"]["status"] == "RECONSTRUCTED_PAPER_BACKFILL"
     assert snapshot["initial_execution_validation"]["signal_as_of_date"] is None
     selected = snapshot["strategy_cost_reconciliation"]["C3A1_002"]
     assert selected["selected_strategy_trade_rows"] < selected["portfolio_trade_rows"]
@@ -107,8 +108,9 @@ def test_paper_execution_fields_use_real_reference_price_and_five_bps_cost():
     assert trade["notional"] == trade["simulated_notional"]
     assert trade["total_cost"] == pytest.approx(trade["notional"] * 0.0005)
     assert (trade["buy_cost"] is None) != (trade["sell_cost"] is None)
-    assert trade["status"] == "Completed Paper Fill"
-    assert trade["fill_type"] == "Paper Fill"
+    assert trade["execution_provenance"] == "INVALID_EXECUTION_RECORD"
+    assert trade["status"] == "Invalid Execution Record"
+    assert trade["fill_type"] == "No Verified Paper Fill"
     assert trade["brokerage_fill"] == "No Live Brokerage Fill"
 
 
@@ -201,3 +203,63 @@ def test_connected_historical_research_uses_deployable_series_without_leakage():
     assert len(connected["research_series"]["net_equity"]) == 2120
     assert "D:/" not in connected["evidence_artifact"]
     assert evidence["C3A1_003"]["research_series"] == {}
+
+
+def test_execution_provenance_never_fabricates_missing_signal_dates():
+    snapshot = build_operational_snapshot(_canonical())
+    reconstructed = [
+        row for row in snapshot["strategy_daily"]
+        if row["execution_provenance"] == "RECONSTRUCTED_PAPER_BACKFILL"
+    ]
+    assert reconstructed
+    assert all(row.get("signal_date") is None for row in reconstructed)
+    assert all(row["execution_provenance_label"] == "Reconstructed Paper Record / Retrospective Paper Backfill" for row in reconstructed)
+    assert snapshot["execution_provenance"]["strategy_record_counts"]["VERIFIED_SHADOW_EXECUTION"] == 0
+    assert snapshot["execution_provenance"]["portfolio_record_counts"]["VERIFIED_SHADOW_EXECUTION"] == 0
+
+
+def test_verified_execution_requires_complete_provenance():
+    complete = {
+        "signal_as_of_date": "2026-06-09",
+        "data_cutoff": "2026-06-09",
+        "target_effective_date": "2026-06-10",
+        "execution_date": "2026-06-10",
+        "execution_convention": "NEXT_OPEN_TO_OPEN",
+        "execution_price_source": "PREDEFINED_OPEN_REFERENCE",
+    }
+    assert classify_execution_provenance(complete) == "VERIFIED_SHADOW_EXECUTION"
+    for field in complete:
+        incomplete = complete | {field: None}
+        assert classify_execution_provenance(incomplete) == "INVALID_EXECUTION_RECORD"
+
+
+def test_strategy_effective_dates_are_specific_and_pre_effective_rows_are_excluded():
+    canonical = _canonical()
+    canonical["strategy_daily"].append({
+        "strategy_id": "WQ_ALPHA_018",
+        "date": "2026-06-10",
+        "gross_return": 0.0,
+        "transaction_cost": 0.0,
+        "record_label": "FORWARD_RAW_SHADOW_LIVE",
+    })
+    snapshot = build_operational_snapshot(canonical)
+    active = next(row for row in snapshot["strategies"] if row["internal_id"] == "C3A1_002")
+    pending = next(row for row in snapshot["strategies"] if row["internal_id"] == "WQ_ALPHA_018")
+    assert active["strategy_effective_date"] == "2026-06-04"
+    assert pending["strategy_effective_date"] == "2026-06-15"
+    assert pending["current_operational_status"] == "PRE_OPERATIONAL"
+    assert pending["current_operational_label"] == "Pre-Operational"
+    assert pending["ending_nav"] is None
+    assert pending["daily_pnl"] is None
+    assert not any(row["strategy_id"] == "WQ_ALPHA_018" for row in snapshot["strategy_daily"])
+
+
+def test_portfolio_start_dates_are_derived_and_accounting_is_unchanged():
+    canonical = _canonical()
+    canonical["portfolio_daily"][0]["date"] = "2026-06-03"
+    snapshot = build_operational_snapshot(canonical)
+    assert snapshot["portfolio_dates"]["reconstructed_portfolio_start_date"] == "2026-06-03"
+    assert snapshot["portfolio_dates"]["verified_shadow_portfolio_start_date"] is None
+    assert snapshot["portfolio_summary"]["verified_shadow_start_label"] == "Not Yet Established"
+    assert snapshot["capital_reconciliation"]["starting_capital_per_sleeve"] == pytest.approx(1_000_000 / 17)
+    assert snapshot["cost_reconciliation"]["portfolio_daily_total"] == pytest.approx(666.2656485968413)

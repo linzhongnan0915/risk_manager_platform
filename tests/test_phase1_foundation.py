@@ -192,7 +192,10 @@ def test_strategy_monitor_dense_registry_filters_drawer_and_refresh_state():
     assert ".detail-drawer{width:min(560px,96vw)" in css
     assert 'values?commandSpark(values,tone):""' in app
     assert "flat=[1,1,1,1,1]" not in app
-    assert "Shadow-Live / Operational" in app
+    assert "Operational Records" in app
+    assert "Verified Shadow-Live Start" in app
+    assert "Execution Provenance Review" in app
+    assert "Shadow-Live / Operational" not in app
     assert "Historical Research" in app
     assert "Completed Paper Fill" not in app
     assert "Reference / Execution Price" in app
