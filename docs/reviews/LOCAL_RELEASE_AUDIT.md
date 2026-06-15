@@ -2,7 +2,28 @@
 
 Audit date: 2026-06-15
 Start HEAD: `4cefeeb02aa986523802fd93ab38c94502cf8adb`
+Final HEAD: `47a3a88241a642ab67a6b4956b73cad0e7d9f687`
 Branch: `ui/phase1-foundation`
+
+## Final Release Package Refresh Addendum
+
+Status: PASS
+
+The final Strategy Monitor binding hotfix was verified at HEAD `47a3a88241a642ab67a6b4956b73cad0e7d9f687`.
+
+- Command Center: READY
+- Strategy Monitor: READY
+- Strategy Detail: READY
+- Strategy Library & Workflow: READY
+- Refresh / Intraday P&L: PASS
+- Combined derived ledger: PASS
+- Combined row metrics: PASS
+- Ordinary strategy intraday rows: PASS
+- WQ_ALPHA_018: `PRE_OPERATIONAL` / `APPROVED_PENDING`
+- Browser console: `0` errors
+- Focused tests: `40 passed`
+
+Daily Performance preserves official daily records while delayed intraday NAV/P&L updates separately. Combined strategy daily P&L, cumulative P&L, return, drawdown, and intraday estimates are derived from real ordinary strategy operational ledgers; they are not placeholder charts or fabricated values.
 
 ## Final Count Contract
 
@@ -193,7 +214,7 @@ Focused tests:
 
 `python -m pytest tests/test_phase1_foundation.py tests/test_operational_snapshot.py tests/test_shadow_live_dashboard.py tests/test_production_operational_semantics.py tests/test_wq_alpha018_integration.py -q`
 
-Result: `39 passed`
+Result: `40 passed`
 
 Browser verifier:
 

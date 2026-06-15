@@ -46,6 +46,11 @@ GET /api/health
 
 - [ ] Manual refresh calls `POST /api/refresh`.
 - [ ] Manual refresh preserves the Official Daily Ledger and updates Intraday Estimated NAV/P&L only when delayed data is available.
+- [ ] Strategy Monitor summary cards show numeric counts, not N/A.
+- [ ] Combined Strategy Monitor row shows derived daily P&L, cumulative P&L, current drawdown, intraday estimated P&L/NAV, and `DERIVED_COMPLETE`.
+- [ ] Ordinary active strategy rows show row-level intraday estimated P&L/NAV when delayed refresh data is available.
+- [ ] Combined Strategy Detail matches the Strategy Monitor row for NAV/P&L/drawdown/data state/provenance.
+- [ ] WQ_ALPHA_018 remains `PRE_OPERATIONAL` / `APPROVED_PENDING` with current sleeve N/A and no current intraday estimate.
 
 ## Render Staging Placeholders
 
@@ -84,6 +89,8 @@ python scripts/run_workstation_server.py --host 0.0.0.0 --port $PORT
 - Official Daily Ledger is distinct from Intraday Estimate.
 - Intraday Estimate uses delayed `yfinance` market data.
 - A price staleness warning means the portfolio estimate updated but some delayed quote timestamps are stale.
+- Daily Performance updates show official daily records plus separate delayed intraday estimates; intraday estimates do not rewrite official daily ledger records.
+- Combined strategy NAV/P&L/return rows are derived from real ordinary strategy operational ledgers, not placeholder values.
 - WQ_ALPHA_018 remains pending and has no current operational NAV/P&L.
 
 ## Page Readiness
@@ -92,6 +99,7 @@ READY:
 
 - Command Center
 - Strategy Monitor
+- Strategy Detail
 - Strategy Library & Workflow
 
 MVP_READY:

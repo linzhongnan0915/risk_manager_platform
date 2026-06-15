@@ -1,6 +1,6 @@
 # Risk Manager Workstation
 
-Local release candidate for a source-backed risk management workstation. The app presents a Shadow-Live Paper Portfolio, strategy-level operating records, date-effective membership, delayed intraday estimates, and research evidence without granting brokerage authority.
+Final local release candidate `47a3a88241a642ab67a6b4956b73cad0e7d9f687` for a source-backed risk management workstation. The app presents a Shadow-Live Paper Portfolio, strategy-level operating records, date-effective membership, delayed intraday estimates, and research evidence without granting brokerage authority.
 
 ## Operating Model
 
@@ -11,6 +11,7 @@ Local release candidate for a source-backed risk management workstation. The app
 - Execution records: Paper Execution / Paper Fill or explicitly reconstructed paper backfill
 - Official Daily Ledger: immutable reconciled close-of-day operating record
 - Intraday Estimate: separate delayed-market-data estimate that never rewrites the official ledger
+- Daily Performance: official daily records are preserved and delayed intraday NAV/P&L updates are shown separately when refreshed
 
 This repository is not a live brokerage system, not investment advice, and not proof of funded trading.
 
@@ -31,6 +32,8 @@ Combined Strategy:
 - internal constituents: `16`
 - internal equal weight: `1/16 = 6.25%`
 - data state: `DERIVED_COMPLETE`
+- Strategy Monitor row metrics: derived daily P&L, cumulative P&L, current drawdown, intraday estimated P&L, and intraday estimated NAV
+- Strategy Detail metrics: bound to the same derived Combined ledger as the Strategy Monitor row
 - cost treatment: derived from ordinary strategy net returns; no separate Combined trade ledger; no cost double count
 
 WQ_ALPHA_018 / `#000018`:
@@ -43,6 +46,7 @@ WQ_ALPHA_018 / `#000018`:
 ## Data Sources And Boundaries
 
 - Operational data is loaded from committed canonical dashboard data under `dashboard/data/`.
+- Combined operational NAV/P&L/return records are derived from the real ordinary strategy operational ledgers; they are not placeholder or fabricated chart values.
 - Historical research artifacts are loaded from repository-relative canonical research files under `data/research/canonical/`.
 - Research evidence remains separate from operational records.
 - Delayed market data is sourced through `yfinance` for intraday estimates.
@@ -54,6 +58,7 @@ READY:
 
 - Command Center
 - Strategy Monitor
+- Strategy Detail
 - Strategy Library & Workflow
 
 MVP_READY:
@@ -98,6 +103,8 @@ python -m pytest tests/test_phase1_foundation.py tests/test_operational_snapshot
 python scripts/verify_dashboard_browser.py --no-screenshots
 node --check dashboard/foundation-app.js
 ```
+
+Expected final focused result: `40 passed`, browser verifier PASS, JavaScript syntax PASS, browser console `0` errors.
 
 ## Release Docs
 
