@@ -36,6 +36,12 @@ from src.market.live_refresh import build_live_overlay, write_live_overlay
 from src.market.refresh_auth import EXTERNAL_REFRESH_INTERVAL_MINUTES, classify_refresh_request
 from src.market.snapshot_store import read_refresh_status
 from src.portfolio.return_alignment import align_strategy_series
+from src.reporting.operational_snapshot import (
+    load_or_build_operational_snapshot,
+    persist_decision,
+    read_decisions,
+    refresh_operational_snapshot,
+)
 from src.risk.limits import load_risk_limits
 from src.strategies.shadow_mvp import initialize_database, platform_strategy_registry
 
@@ -243,6 +249,18 @@ class WorkstationHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
+        if parsed.path in {"/api/operational-snapshot", "/api/operational-snapshot/"}:
+            try:
+                self._send_json(load_or_build_operational_snapshot(self.server_root))
+            except Exception as exc:
+                self._send_safe_error(exc, context="operational-snapshot")
+            return
+        if parsed.path in {"/api/decisions", "/api/decisions/"}:
+            try:
+                self._send_json({"ok": True, "decisions": read_decisions(self.server_root)})
+            except Exception as exc:
+                self._send_safe_error(exc, context="decisions")
+            return
         if parsed.path in {"/api/health", "/api/health/"}:
             self._send_json(
                 {
@@ -324,7 +342,34 @@ class WorkstationHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
-        if parsed.path in {"/api/refresh", "/api/refresh/", "/api/refresh-data", "/api/refresh-data/"}:
+        if parsed.path in {"/api/refresh", "/api/refresh/"}:
+            try:
+                result = refresh_operational_snapshot(self.server_root)
+                status = 200 if result.get("ok") else 409 if result.get("error") == "refresh_already_in_progress" else 503
+                self._send_json(result, status=status)
+            except Exception as exc:
+                self._send_safe_error(exc, context="operational-refresh")
+            return
+        if parsed.path in {"/api/decisions", "/api/decisions/"}:
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length) if length else b"{}"
+                body = json.loads(raw.decode("utf-8") or "{}")
+                decision = persist_decision(self.server_root, body)
+                self._send_json(
+                    {
+                        "ok": True,
+                        "decision": decision,
+                        "snapshot": load_or_build_operational_snapshot(self.server_root),
+                    },
+                    status=201,
+                )
+            except (ValueError, json.JSONDecodeError) as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=400)
+            except Exception as exc:
+                self._send_safe_error(exc, context="decision")
+            return
+        if parsed.path in {"/api/refresh-data", "/api/refresh-data/"}:
             mode, authorized = classify_refresh_request(self.headers.get("Authorization"))
             if not authorized:
                 self._send_json({"ok": False, "error": "Unauthorized refresh token"}, status=401)
@@ -487,7 +532,7 @@ def main(
         print("External refresh and scheduler are disabled for the Phase 1 local foundation.")
     server = ThreadingHTTPServer((bind_host, bind_port), WorkstationHandler)
     print(f"Risk Manager workstation server running at http://{bind_host}:{bind_port}/dashboard/index.html")
-    print("Default page load: dashboard/data/canonical_operational.json (committed local only)")
+    print("Default page load: /api/operational-snapshot (official ledger plus separate intraday estimate)")
     server.serve_forever()
 
 

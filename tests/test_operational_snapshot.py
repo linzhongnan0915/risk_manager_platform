@@ -1,0 +1,131 @@
+"""Focused operational snapshot, refresh, and decision tests."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+from src.reporting.operational_snapshot import (
+    build_operational_snapshot,
+    persist_decision,
+    refresh_operational_snapshot,
+    snapshot_refresh_lock,
+)
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _canonical() -> dict:
+    return json.loads((ROOT / "dashboard/data/canonical_operational.json").read_text(encoding="utf-8"))
+
+
+def _copy_root(tmp_path: Path) -> Path:
+    target = tmp_path / "workstation"
+    (target / "dashboard/data").mkdir(parents=True)
+    (target / "dashboard/data/canonical_operational.json").write_text(
+        json.dumps(_canonical()), encoding="utf-8"
+    )
+    return target
+
+
+def _digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_snapshot_fields_identity_costs_exposure_and_contributor_scale():
+    canonical = _canonical()
+    snapshot = build_operational_snapshot(canonical, generated_at="2026-06-14T12:00:00+00:00")
+    assert snapshot["snapshot_version"] == "1.0.0"
+    assert snapshot["official_daily"]["accounting_label"] == "OFFICIAL_DAILY"
+    assert snapshot["intraday_estimate"]["written_to_official_ledger"] is False
+    assert [row["display_id"] for row in snapshot["strategies"]] == [f"#{i:06d}" for i in range(1, 18)]
+    assert all(row["display_name"] != row["internal_id"] for row in snapshot["strategies"])
+    assert snapshot["strategies"][0]["display_name"] == "Relative Strength 12-1"
+    assert snapshot["strategies"][0]["last_rebalance"] == "2026-06-04"
+    assert snapshot["strategies"][-1]["daily_pnl"] is None
+    assert snapshot["pending_membership"]["effective_from"] == "2026-06-15"
+
+    for strategy in snapshot["strategies"][:-1]:
+        holdings = [row for row in snapshot["holdings"] if row["strategy_id"] == strategy["internal_id"]]
+        trades = [row for row in snapshot["trades"] if row["strategy_id"] == strategy["internal_id"]]
+        assert strategy["holdings_count"] == len(holdings)
+        assert strategy["long_count"] == sum(float(row["target_weight"]) > 0 for row in holdings)
+        assert strategy["short_count"] == sum(float(row["target_weight"]) < 0 for row in holdings)
+        assert strategy["gross_exposure"] == pytest.approx(sum(abs(float(row["target_weight"])) for row in holdings))
+        assert strategy["net_exposure"] == pytest.approx(sum(float(row["target_weight"]) for row in holdings))
+        assert strategy["cumulative_cost"] == pytest.approx(sum(float(row["transaction_cost_amount"]) for row in trades))
+
+    visible = snapshot["top_contributors"] + snapshot["top_detractors"]
+    denominator = max(abs(row["daily_pnl"]) for row in visible)
+    assert max(row["bar_width_percent"] for row in visible) == pytest.approx(100)
+    assert all(row["bar_width_percent"] == pytest.approx(abs(row["daily_pnl"]) / denominator * 100) for row in visible)
+
+
+def test_refresh_changes_snapshot_preserves_official_ledger_and_failure_keeps_good(tmp_path: Path):
+    root = _copy_root(tmp_path)
+    canonical_path = root / "dashboard/data/canonical_operational.json"
+    before_hash = _digest(canonical_path)
+
+    def fake_fetch(tickers, **kwargs):
+        return {
+            "provider": "test-delayed",
+            "rows": [
+                {
+                    "ticker": ticker,
+                    "source_ticker": ticker,
+                    "close": 101.0,
+                    "intraday_return_from_open": 0.01,
+                    "observation_ts_et": "2026-06-14T12:00:00-04:00",
+                }
+                for ticker in tickers
+            ],
+            "missing_tickers": [],
+            "stale_tickers": [],
+            "latest_observation_ts_et": "2026-06-14T12:00:00-04:00",
+        }
+
+    first = refresh_operational_snapshot(root, fetch_fn=fake_fetch)
+    assert first["ok"] is True
+    assert first["data_freshness"] == "DELAYED"
+    first_id = first["snapshot_id"]
+    second = refresh_operational_snapshot(root, fetch_fn=fake_fetch)
+    assert second["snapshot_id"] != first_id
+    assert _digest(canonical_path) == before_hash
+
+    def fail_fetch(*args, **kwargs):
+        raise RuntimeError("provider unavailable")
+
+    failed = refresh_operational_snapshot(root, fetch_fn=fail_fetch)
+    assert failed["ok"] is False
+    assert failed["refresh_status"] == "STALE"
+    assert failed["snapshot_id"] == second["snapshot_id"]
+    assert json.loads((root / "output/operational_snapshot.json").read_text())["snapshot_id"] == second["snapshot_id"]
+
+
+def test_overlapping_refresh_is_blocked(tmp_path: Path):
+    root = _copy_root(tmp_path)
+    lock = root / "output/operational_snapshot.lock"
+    with snapshot_refresh_lock(lock) as acquired:
+        assert acquired
+        blocked = refresh_operational_snapshot(root, fetch_fn=lambda *args, **kwargs: {})
+        assert blocked["error"] == "refresh_already_in_progress"
+
+
+def test_decisions_persist_without_rewriting_historical_ledger(tmp_path: Path):
+    root = _copy_root(tmp_path)
+    canonical_path = root / "dashboard/data/canonical_operational.json"
+    before_hash = _digest(canonical_path)
+    approve = persist_decision(root, {"action": "APPROVE", "reviewer": "RM", "rationale": "Reviewed"})
+    assert approve["execution_authorized"] is False
+    weights = {row["internal_id"]: 1 / 17 for row in _canonical()["strategies"]}
+    modify = persist_decision(
+        root,
+        {"action": "MODIFY", "reviewer": "RM", "rationale": "Equal future sleeves", "new_proposed_weights": weights},
+    )
+    assert modify["action"] == "MODIFY"
+    assert len(json.loads((root / "output/command_center_decisions.json").read_text())) == 2
+    assert _digest(canonical_path) == before_hash

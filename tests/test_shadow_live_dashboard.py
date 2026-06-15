@@ -41,7 +41,7 @@ def test_dashboard_foundation_uses_canonical_operational_contract():
         assert marker in index
     for marker in (
         "Canonical Data Foundation",
-        "canonical_operational.json",
+        "/api/operational-snapshot",
         "Simulated, no live fill",
         "Approved membership",
         "Unavailable",

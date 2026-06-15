@@ -1,0 +1,444 @@
+"""Versioned operational snapshot and local decision audit for Command Center."""
+
+from __future__ import annotations
+
+import json
+import os
+from contextlib import contextmanager
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable
+from uuid import uuid4
+
+from src.market.intraday_provider import fetch_intraday_bars, latest_bar_by_ticker
+from src.market.market_hours import market_session_status
+from src.strategies.display_metadata import strategy_display_metadata
+
+
+SNAPSHOT_VERSION = "1.0.0"
+REFRESH_INTERVAL_SECONDS = 300
+INITIAL_ESTABLISHMENT_DATE = "2026-06-04"
+
+
+def _read_json(path: Path, default: Any) -> Any:
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else deepcopy(default)
+
+
+def _atomic_write_json(path: Path, payload: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(path.suffix + ".tmp")
+    temp.write_text(json.dumps(payload, indent=2, ensure_ascii=True) + "\n", encoding="utf-8")
+    os.replace(temp, path)
+
+
+@contextmanager
+def snapshot_refresh_lock(path: Path):
+    acquired = False
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.write(fd, str(os.getpid()).encode())
+        os.close(fd)
+        acquired = True
+        yield True
+    except FileExistsError:
+        yield False
+    finally:
+        if acquired:
+            path.unlink(missing_ok=True)
+
+
+def _paths(root: Path) -> dict[str, Path]:
+    return {
+        "canonical": root / "dashboard/data/canonical_operational.json",
+        "snapshot": root / "output/operational_snapshot.json",
+        "status": root / "output/operational_refresh_status.json",
+        "lock": root / "output/operational_snapshot.lock",
+        "decisions": root / "output/command_center_decisions.json",
+    }
+
+
+def _current_holdings(holdings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    latest_date = max((row.get("date") or "" for row in holdings), default="")
+    return [deepcopy(row) for row in holdings if row.get("date") == latest_date]
+
+
+def _max_drawdown(rows: list[dict[str, Any]]) -> float | None:
+    values = [float(row["current_drawdown"]) for row in rows if row.get("current_drawdown") is not None]
+    return min(values) if values else None
+
+
+def _last_rebalance(strategy_id: str, trades: list[dict[str, Any]]) -> str:
+    dates = sorted(
+        {
+            row["execution_date"]
+            for row in trades
+            if row.get("strategy_id") == strategy_id
+            and row.get("record_status") == "SIMULATED"
+            and abs(float(row.get("delta_weight") or 0)) > 0
+        }
+    )
+    return dates[-1] if len(dates) > 1 else INITIAL_ESTABLISHMENT_DATE
+
+
+def _official_contributors(strategies: list[dict[str, Any]], limit: int = 4) -> tuple[list[dict], list[dict]]:
+    available = [row for row in strategies if row.get("daily_pnl") is not None]
+    winners = sorted(available, key=lambda row: row["daily_pnl"], reverse=True)[:limit]
+    losers = sorted(available, key=lambda row: row["daily_pnl"])[:limit]
+    displayed = winners + losers
+    denominator = max((abs(float(row["daily_pnl"])) for row in displayed), default=0.0)
+
+    def enrich(row: dict[str, Any]) -> dict[str, Any]:
+        value = float(row["daily_pnl"])
+        return {
+            "internal_id": row["internal_id"],
+            "display_id": row["display_id"],
+            "display_name": row["display_name"],
+            "daily_pnl": value,
+            "bar_width_percent": abs(value) / denominator * 100 if denominator else 0.0,
+        }
+
+    return [enrich(row) for row in winners], [enrich(row) for row in losers]
+
+
+def _proposal_state(strategies: list[dict[str, Any]], portfolio: dict[str, Any], decisions: list[dict]) -> dict:
+    accepted = [row for row in strategies if row["membership_state"] in {"executed", "approved_pending"}]
+    proposed = {row["internal_id"]: portfolio["approved_equal_weight"] for row in accepted}
+    latest = decisions[-1] if decisions else None
+    if latest and latest.get("new_proposed_weights"):
+        proposed = latest["new_proposed_weights"]
+    return {
+        "status": latest.get("status") if latest else "PENDING_HUMAN_APPROVAL",
+        "proposed_effective_date": min(
+            (row.get("effective_from") for row in accepted if row.get("effective_from")),
+            default=None,
+        ),
+        "proposed_weights": proposed,
+        "latest_decision_id": latest.get("decision_id") if latest else None,
+        "execution_authorized": False,
+    }
+
+
+def build_operational_snapshot(
+    canonical: dict[str, Any],
+    *,
+    intraday: dict[str, Any] | None = None,
+    decisions: list[dict[str, Any]] | None = None,
+    generated_at: str | None = None,
+    refresh_status: str = "BASELINE",
+    snapshot_id: str | None = None,
+) -> dict[str, Any]:
+    """Build the API snapshot while keeping official and intraday accounting separate."""
+    generated = generated_at or datetime.now(timezone.utc).isoformat()
+    portfolio_daily = deepcopy(canonical["portfolio_daily"])
+    trades = deepcopy(canonical["trades"])
+    holdings = _current_holdings(canonical["holdings"])
+    metadata = strategy_display_metadata(canonical["strategies"])
+    metadata_by_id = {row["internal_id"]: row for row in metadata}
+    daily_by_id = {row["strategy_id"]: row for row in canonical["strategy_daily"]}
+    trade_by_id: dict[str, list[dict]] = {}
+    holding_by_id: dict[str, list[dict]] = {}
+    for row in trades:
+        trade_by_id.setdefault(row["strategy_id"], []).append(row)
+    for row in holdings:
+        holding_by_id.setdefault(row["strategy_id"], []).append(row)
+
+    strategy_intraday = (intraday or {}).get("strategy_contribution") or {}
+    strategies = []
+    for source in canonical["strategies"]:
+        internal_id = source["internal_id"]
+        daily = daily_by_id.get(internal_id, {})
+        current = holding_by_id.get(internal_id, [])
+        current_weights = [float(row.get("target_weight") or 0) for row in current]
+        strategy_trades = trade_by_id.get(internal_id, [])
+        latest_execution = max((row.get("execution_date") or "" for row in strategy_trades), default=None)
+        daily_cost = sum(
+            float(row.get("transaction_cost_amount") or 0)
+            for row in strategy_trades
+            if row.get("execution_date") == latest_execution
+        ) if latest_execution else None
+        strategies.append(
+            {
+                **deepcopy(source),
+                **metadata_by_id[internal_id],
+                "sleeve_weight": source.get("current_weight"),
+                "combined_portfolio_contribution": source.get("daily_pnl"),
+                "max_drawdown": None,
+                "daily_turnover": daily.get("turnover"),
+                "annualized_turnover": None if daily.get("turnover") is None else float(daily["turnover"]) * 252,
+                "daily_cost": daily_cost,
+                "cumulative_cost": sum(float(row.get("transaction_cost_amount") or 0) for row in strategy_trades),
+                "gross_exposure": sum(abs(value) for value in current_weights) if current else None,
+                "net_exposure": sum(current_weights) if current else None,
+                "long_count": sum(value > 0 for value in current_weights) if current else None,
+                "short_count": sum(value < 0 for value in current_weights) if current else None,
+                "holdings_count": len(current) if current else (0 if source["membership_state"] == "approved_pending" else None),
+                "last_signal": source.get("latest_signal_date"),
+                "last_rebalance": _last_rebalance(internal_id, trades),
+                "last_execution": latest_execution,
+                "intraday_estimated_pnl": strategy_intraday.get(internal_id),
+            }
+        )
+
+    top_contributors, top_detractors = _official_contributors(strategies)
+    latest = portfolio_daily[-1] if portfolio_daily else {}
+    official = {
+        "accounting_label": "OFFICIAL_DAILY",
+        "immutable_after_reconciliation": True,
+        "nav": latest.get("ending_nav"),
+        "daily_gross_pnl": latest.get("gross_pnl"),
+        "daily_transaction_cost": latest.get("transaction_cost"),
+        "daily_net_pnl": latest.get("net_pnl"),
+        "cumulative_gross_pnl": sum(float(row.get("gross_pnl") or 0) for row in portfolio_daily),
+        "cumulative_transaction_costs": sum(float(row.get("transaction_cost") or 0) for row in portfolio_daily),
+        "cumulative_net_pnl": latest.get("cumulative_pnl"),
+        "operating_period_return": latest.get("cumulative_return"),
+        "current_drawdown": latest.get("current_drawdown"),
+        "max_drawdown": _max_drawdown(portfolio_daily),
+        "as_of": canonical["portfolio_summary"].get("as_of_date"),
+    }
+    intraday_estimate = {
+        "accounting_label": "INTRADAY_ESTIMATE",
+        "provider": (intraday or {}).get("provider"),
+        "provider_classification": "DELAYED_FREE_MARKET_DATA" if intraday else None,
+        "estimated_nav": (intraday or {}).get("estimated_nav"),
+        "estimated_pnl": (intraday or {}).get("estimated_pnl"),
+        "market_data_as_of": (intraday or {}).get("market_data_as_of"),
+        "covered_tickers": (intraday or {}).get("covered_tickers"),
+        "missing_tickers": (intraday or {}).get("missing_tickers"),
+        "residual_pnl": (intraday or {}).get("residual_pnl"),
+        "written_to_official_ledger": False,
+    }
+    refresh_meta = (intraday or {}).get("refresh_meta") or {}
+    decision_rows = decisions or []
+    portfolio_summary = deepcopy(canonical["portfolio_summary"])
+    portfolio_summary.update(
+        {
+            "official_daily_nav": official["nav"],
+            "official_daily_pnl": official["daily_net_pnl"],
+            "intraday_estimated_nav": intraday_estimate["estimated_nav"],
+            "intraday_estimated_pnl": intraday_estimate["estimated_pnl"],
+            "cumulative_gross_pnl": official["cumulative_gross_pnl"],
+            "cumulative_transaction_costs": official["cumulative_transaction_costs"],
+            "cumulative_net_pnl": official["cumulative_net_pnl"],
+            "operating_period_return": official["operating_period_return"],
+            "operating_period_current_drawdown": official["current_drawdown"],
+            "operating_period_max_drawdown": official["max_drawdown"],
+            "gross_exposure": latest.get("gross_exposure"),
+            "net_exposure": latest.get("net_exposure"),
+            "long_exposure": latest.get("long_exposure"),
+            "short_exposure": latest.get("short_exposure"),
+        }
+    )
+    return {
+        "snapshot_version": SNAPSHOT_VERSION,
+        "snapshot_id": snapshot_id or f"ops-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{uuid4().hex[:8]}",
+        "generated_at": generated,
+        "refresh_status": refresh_status,
+        "data_freshness": refresh_meta.get("data_freshness") or ("DELAYED" if intraday else "OFFICIAL_CLOSE"),
+        "market_session_status": refresh_meta.get("market_session_status"),
+        "market_data_as_of": intraday_estimate["market_data_as_of"],
+        "portfolio_valuation_as_of": official["as_of"],
+        "official_strategy_signal_as_of": canonical["operational_status"].get("latest_valid_target_position_date"),
+        "latest_execution_as_of": canonical["operational_status"].get("latest_simulated_execution_date"),
+        "last_successful_refresh": refresh_meta.get("last_successful_refresh"),
+        "next_refresh": refresh_meta.get("next_refresh"),
+        "portfolio_summary": portfolio_summary,
+        "official_daily": official,
+        "intraday_estimate": intraday_estimate,
+        "membership_timeline": deepcopy(canonical["membership_timeline"]),
+        "reconciliation_status": canonical["portfolio_summary"].get("data_status"),
+        "strategies": strategies,
+        "strategy_display_metadata": metadata,
+        "holdings": (intraday or {}).get("holdings") or holdings,
+        "strategy_contribution": [{"internal_id": row["internal_id"], "daily_pnl": row.get("daily_pnl")} for row in strategies],
+        "ticker_security_contribution": (intraday or {}).get("ticker_security_contribution") or [],
+        "top_contributors": top_contributors,
+        "top_detractors": top_detractors,
+        "trades": trades,
+        "alerts": deepcopy(canonical["alerts"]),
+        "proposal_state": _proposal_state(strategies, portfolio_summary, decision_rows),
+        "decisions": decision_rows,
+        "available_factor_outputs": None,
+        "available_correlation_outputs": deepcopy(canonical["operational_status"].get("correlation")),
+        "portfolio_daily": portfolio_daily,
+        "strategy_daily": deepcopy(canonical["strategy_daily"]),
+        "operational_status": deepcopy(canonical["operational_status"]),
+        "pending_membership": deepcopy(canonical["pending_membership"][0]) if canonical["pending_membership"] else None,
+    }
+
+
+def load_or_build_operational_snapshot(root: Path) -> dict[str, Any]:
+    paths = _paths(root)
+    if paths["snapshot"].exists():
+        return _read_json(paths["snapshot"], {})
+    canonical = _read_json(paths["canonical"], {})
+    snapshot = build_operational_snapshot(canonical, decisions=read_decisions(root))
+    _atomic_write_json(paths["snapshot"], snapshot)
+    return snapshot
+
+
+def refresh_operational_snapshot(
+    root: Path,
+    *,
+    fetch_fn: Callable[..., dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Refresh delayed intraday estimates and atomically publish a last-known-good snapshot."""
+    paths = _paths(root)
+    with snapshot_refresh_lock(paths["lock"]) as acquired:
+        if not acquired:
+            return {"ok": False, "refresh_status": "REFRESHING", "error": "refresh_already_in_progress"}
+        prior = load_or_build_operational_snapshot(root)
+        try:
+            canonical = _read_json(paths["canonical"], {})
+            holdings = _current_holdings(canonical["holdings"])
+            tickers = sorted({row["ticker"] for row in holdings})
+            fetcher = fetch_fn or fetch_intraday_bars
+            fetched = fetcher(tickers, bar_interval="5m", refresh_interval_minutes=5)
+            bars = latest_bar_by_ticker(fetched.get("rows") or [])
+            enriched_holdings = []
+            strategy_contribution: dict[str, float] = {}
+            ticker_contribution: dict[str, float] = {}
+            missing = set(fetched.get("missing_tickers") or [])
+            for row in holdings:
+                bar = bars.get(row["ticker"])
+                price_change = bar.get("intraday_return_from_open") if bar else None
+                pnl = float(row["simulated_notional"]) * float(price_change) if price_change is not None else None
+                enriched_holdings.append(
+                    {
+                        **row,
+                        "side": "LONG" if float(row["target_weight"]) > 0 else "SHORT",
+                        "latest_price": bar.get("close") if bar else None,
+                        "price_change": price_change,
+                        "daily_estimated_pnl": pnl,
+                    }
+                )
+                if pnl is not None:
+                    strategy_contribution[row["strategy_id"]] = strategy_contribution.get(row["strategy_id"], 0.0) + pnl
+                    ticker_contribution[row["ticker"]] = ticker_contribution.get(row["ticker"], 0.0) + pnl
+            estimated_pnl = sum(strategy_contribution.values()) if strategy_contribution else None
+            official_nav = canonical["portfolio_summary"].get("nav")
+            now = datetime.now(timezone.utc)
+            session = market_session_status(interval_minutes=5)
+            stale = set(fetched.get("stale_tickers") or [])
+            freshness = "DELAYED"
+            intraday = {
+                "provider": fetched.get("provider") or "yfinance",
+                "estimated_nav": official_nav + estimated_pnl if official_nav is not None and estimated_pnl is not None else None,
+                "estimated_pnl": estimated_pnl,
+                "market_data_as_of": fetched.get("latest_completed_bar_ts_et") or fetched.get("latest_observation_ts_et"),
+                "covered_tickers": len(bars),
+                "missing_tickers": sorted(missing),
+                "residual_pnl": None if not missing else None,
+                "holdings": enriched_holdings,
+                "strategy_contribution": strategy_contribution,
+                "ticker_security_contribution": [
+                    {"ticker": ticker, "daily_estimated_pnl": pnl}
+                    for ticker, pnl in sorted(ticker_contribution.items(), key=lambda item: abs(item[1]), reverse=True)
+                ],
+                "refresh_meta": {
+                    "data_freshness": freshness,
+                    "market_session_status": session.status,
+                    "last_successful_refresh": now.isoformat(),
+                    "next_refresh": (now + timedelta(seconds=REFRESH_INTERVAL_SECONDS)).isoformat(),
+                },
+            }
+            snapshot = build_operational_snapshot(
+                canonical,
+                intraday=intraday,
+                decisions=read_decisions(root),
+                refresh_status="SUCCESS",
+            )
+            _atomic_write_json(paths["snapshot"], snapshot)
+            _atomic_write_json(paths["status"], {"state": "SUCCESS", "snapshot_id": snapshot["snapshot_id"], "at": now.isoformat()})
+            return {"ok": True, **snapshot}
+        except Exception as exc:
+            failed_at = datetime.now(timezone.utc).isoformat()
+            _atomic_write_json(
+                paths["status"],
+                {"state": "FAILED", "snapshot_id": prior.get("snapshot_id"), "failed_at": failed_at, "error": str(exc)},
+            )
+            return {
+                "ok": False,
+                "refresh_status": "STALE" if prior else "FAILED",
+                "snapshot_id": prior.get("snapshot_id"),
+                "generated_at": prior.get("generated_at"),
+                "error": str(exc),
+            }
+
+
+def read_decisions(root: Path) -> list[dict[str, Any]]:
+    return _read_json(_paths(root)["decisions"], [])
+
+
+def persist_decision(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    action = str(payload.get("action") or "").upper()
+    if action not in {"APPROVE", "REJECT", "MODIFY"}:
+        raise ValueError("action must be APPROVE, REJECT, or MODIFY")
+    reviewer = str(payload.get("reviewer") or "").strip()
+    rationale = str(payload.get("rationale") or "").strip()
+    if not reviewer or not rationale:
+        raise ValueError("reviewer and rationale are required")
+    canonical = _read_json(_paths(root)["canonical"], {})
+    accepted = {row["internal_id"] for row in canonical["strategies"]}
+    previous = load_or_build_operational_snapshot(root).get("proposal_state", {}).get("proposed_weights") or {}
+    proposed = payload.get("new_proposed_weights") if action == "MODIFY" else previous
+    if action == "MODIFY":
+        if not isinstance(proposed, dict) or not proposed:
+            raise ValueError("new_proposed_weights required for MODIFY")
+        if set(proposed) - accepted:
+            raise ValueError("only accepted strategies may receive allocation")
+        if any(float(value) < 0 for value in proposed.values()):
+            raise ValueError("weights cannot be negative")
+        total = sum(float(value) for value in proposed.values())
+        if abs(total - 1.0) > 1e-6:
+            raise ValueError("weights must normalize to 100%")
+    turnover = sum(abs(float(proposed.get(key, 0)) - float(previous.get(key, 0))) for key in accepted) / 2
+    decision = {
+        "decision_id": f"decision-{uuid4().hex[:12]}",
+        "scope": payload.get("scope") or "portfolio",
+        "previous_proposal": previous,
+        "new_proposed_weights": proposed,
+        "action": action,
+        "reviewer": reviewer,
+        "rationale": rationale,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "proposed_effective_date": payload.get("proposed_effective_date"),
+        "status": "RECORDED",
+        "estimated_turnover": turnover,
+        "estimated_cost": turnover * float(canonical["portfolio_summary"].get("nav") or 0) * 0.0005,
+        "execution_authorized": False,
+    }
+    decisions = read_decisions(root)
+    decisions.append(decision)
+    _atomic_write_json(_paths(root)["decisions"], decisions)
+    prior = load_or_build_operational_snapshot(root)
+    snapshot = build_operational_snapshot(
+        canonical,
+        intraday={
+            "provider": prior.get("intraday_estimate", {}).get("provider"),
+            "estimated_nav": prior.get("intraday_estimate", {}).get("estimated_nav"),
+            "estimated_pnl": prior.get("intraday_estimate", {}).get("estimated_pnl"),
+            "market_data_as_of": prior.get("market_data_as_of"),
+            "covered_tickers": prior.get("intraday_estimate", {}).get("covered_tickers"),
+            "missing_tickers": prior.get("intraday_estimate", {}).get("missing_tickers"),
+            "residual_pnl": prior.get("intraday_estimate", {}).get("residual_pnl"),
+            "holdings": prior.get("holdings"),
+            "strategy_contribution": {
+                row["internal_id"]: row.get("intraday_estimated_pnl")
+                for row in prior.get("strategies", [])
+            },
+            "ticker_security_contribution": prior.get("ticker_security_contribution"),
+            "refresh_meta": {
+                "data_freshness": prior.get("data_freshness"),
+                "market_session_status": prior.get("market_session_status"),
+                "last_successful_refresh": prior.get("last_successful_refresh"),
+                "next_refresh": prior.get("next_refresh"),
+            },
+        } if prior.get("intraday_estimate", {}).get("provider") else None,
+        decisions=decisions,
+        refresh_status="DECISION_RECORDED",
+    )
+    _atomic_write_json(_paths(root)["snapshot"], snapshot)
+    return decision

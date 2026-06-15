@@ -144,3 +144,12 @@ button:focus-visible,.nav-button:focus-visible,.workflow-tabs button:focus-visib
   .action-tiles button{min-height:48px}
   .limit-list div{padding:5px 0}
 }
+
+/* Command Center operational interactions */
+.refresh-control{font-size:15px}.refresh-control.refreshing{color:var(--cyan);animation:refresh-spin 1s linear infinite}.refresh-control.stale,.refresh-control.failed{color:var(--amber)}
+@keyframes refresh-spin{to{transform:rotate(360deg)}}
+.contributor-row{cursor:pointer;transition:background 150ms ease,box-shadow 150ms ease}.contributor-row:hover{background:#103039;box-shadow:inset 2px 0 var(--cyan)}
+.daily-record{min-width:0;border:0;border-right:1px solid var(--soft);background:transparent;color:inherit;text-align:left;cursor:pointer;transition:background 150ms ease}.daily-record:hover,.daily-record:focus-visible{background:#0d2b32}.daily-record:last-child{border-right:0}
+.action-tiles button:disabled{filter:saturate(.25);cursor:wait;opacity:.65;transform:none}
+.command-toast{position:fixed;z-index:80;right:16px;bottom:16px;max-width:420px;padding:8px 12px;transform:translateY(24px);border:1px solid var(--line);background:#071619;color:var(--text);box-shadow:0 8px 24px #000a;opacity:0;pointer-events:none;transition:opacity 160ms ease,transform 160ms ease}.command-toast.show{transform:translateY(0);opacity:1}.command-toast.positive{border-color:var(--green)}.command-toast.warning{border-color:var(--amber)}.command-toast.negative{border-color:var(--red)}
+.holding-detail th{padding:5px 6px;border-bottom:1px solid var(--line);background:#0a1a1e;color:var(--muted);font-size:8px;text-align:right}.holding-detail th:first-child{text-align:left}

@@ -125,18 +125,21 @@ def test_application_shell_and_shared_components_are_wired():
     assert "--hover:" in css
 
 
-def test_default_page_load_is_local_canonical_only():
+def test_command_center_uses_operational_snapshot_polling_without_full_reload():
     index = (ROOT / "dashboard/index.html").read_text(encoding="utf-8")
     app = (ROOT / "dashboard/foundation-app.js").read_text(encoding="utf-8")
     server = (ROOT / "scripts/run_workstation_server.py").read_text(encoding="utf-8")
-    main = server[server.index("def main(") : server.index('if __name__ == "__main__":')]
-
-    assert app.count("fetch(") == 1
-    assert 'fetch("data/canonical_operational.json"' in app
-    for blocked in ("yfinance", "sec.gov", "/api/live-summary", "dashboard_artifact.json", "news"):
+    assert 'fetch("/api/operational-snapshot"' in app
+    assert 'fetch("/api/refresh"' in app
+    assert 'fetch("/api/decisions"' in app
+    assert "setInterval(()=>refreshOperational(false),POLL_INTERVAL_MS)" in app
+    assert "window.__COMMAND_POLL_INTERVAL_MS||300000" in app
+    assert "location.reload" not in app
+    assert 'data-decision-action="APPROVE"' in app
+    assert 'data-contributor-id="' in app
+    assert "Math.abs(r.daily_pnl)/max*100" in app
+    for blocked in ("sec.gov", "/api/live-summary", "dashboard_artifact.json", "news"):
         assert blocked not in app.lower()
         assert blocked not in index.lower()
-    assert "configure_yfinance_cache(" not in main
-    assert "ensure_deployment_artifact(" not in main
-    assert "_startup_refresh(" not in main
-    assert "_intraday_scheduler_loop(" not in main
+    assert "/api/operational-snapshot" in server
+    assert "/api/decisions" in server
