@@ -13,12 +13,16 @@ from uuid import uuid4
 
 from src.market.intraday_provider import fetch_intraday_bars, latest_bar_by_ticker
 from src.market.market_hours import market_session_status
+from src.reporting.strategy_research_artifacts import load_strategy_research_artifacts
 from src.strategies.display_metadata import strategy_display_metadata
 
 
-SNAPSHOT_VERSION = "3.2.0"
+SNAPSHOT_VERSION = "3.3.0"
 REFRESH_INTERVAL_SECONDS = 300
 INITIAL_ESTABLISHMENT_DATE = "2026-06-04"
+INITIAL_SHADOW_CAPITAL = 1_000_000.0
+TOP_LEVEL_ACTIVE_SLEEVES = 17
+INITIAL_SLEEVE_CAPITAL = INITIAL_SHADOW_CAPITAL / TOP_LEVEL_ACTIVE_SLEEVES
 
 
 def _read_json(path: Path, default: Any) -> Any:
@@ -68,6 +72,34 @@ def _current_holdings(holdings: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _max_drawdown(rows: list[dict[str, Any]]) -> float | None:
     values = [float(row["current_drawdown"]) for row in rows if row.get("current_drawdown") is not None]
     return min(values) if values else None
+
+
+def _correct_strategy_history(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rebuild operational analytics from the correct independent top-level sleeve capital."""
+    nav = INITIAL_SLEEVE_CAPITAL
+    peak = nav
+    corrected = []
+    for source in sorted(rows, key=lambda row: row.get("date") or ""):
+        row = deepcopy(source)
+        beginning = nav
+        gross_pnl = float(row.get("gross_return") or 0) * beginning
+        cost = float(row.get("transaction_cost") or 0)
+        daily_pnl = gross_pnl - cost
+        nav = beginning + daily_pnl
+        peak = max(peak, nav)
+        row.update({
+            "capital_basis": "TOP_LEVEL_17_SLEEVE_ANALYTICS_CORRECTION",
+            "beginning_sleeve_nav": beginning,
+            "ending_sleeve_nav": nav,
+            "daily_pnl": daily_pnl,
+            "net_return": daily_pnl / beginning if beginning else None,
+            "cumulative_pnl": nav - INITIAL_SLEEVE_CAPITAL,
+            "cumulative_return": nav / INITIAL_SLEEVE_CAPITAL - 1,
+            "running_peak": peak,
+            "current_drawdown": nav / peak - 1,
+        })
+        corrected.append(row)
+    return corrected
 
 
 def _last_rebalance(strategy_id: str, trades: list[dict[str, Any]]) -> str:
@@ -159,7 +191,15 @@ def build_operational_snapshot(
     metadata = strategy_display_metadata(canonical["strategies"])
     metadata_by_id = {row["internal_id"]: row for row in metadata}
     research_by_id = strategy_research_details or {}
-    strategy_daily = deepcopy(canonical["strategy_daily"])
+    raw_strategy_daily = deepcopy(canonical["strategy_daily"])
+    raw_history_by_id: dict[str, list[dict]] = {}
+    for row in raw_strategy_daily:
+        raw_history_by_id.setdefault(row["strategy_id"], []).append(row)
+    strategy_daily = [
+        row
+        for strategy_id, rows in raw_history_by_id.items()
+        for row in _correct_strategy_history(rows)
+    ]
     daily_by_id = {row["strategy_id"]: row for row in strategy_daily}
     history_by_id: dict[str, list[dict]] = {}
     for row in strategy_daily:
@@ -192,6 +232,13 @@ def build_operational_snapshot(
                 **metadata_by_id[internal_id],
                 "sleeve_weight": source.get("current_weight"),
                 "combined_portfolio_contribution": None,
+                "initial_sleeve_capital": INITIAL_SLEEVE_CAPITAL,
+                "ending_nav": daily.get("ending_sleeve_nav"),
+                "daily_return": daily.get("net_return"),
+                "daily_pnl": daily.get("daily_pnl"),
+                "cumulative_return": daily.get("cumulative_return"),
+                "cumulative_pnl": daily.get("cumulative_pnl"),
+                "current_drawdown": daily.get("current_drawdown"),
                 "max_drawdown": None,
                 "daily_turnover": daily.get("turnover"),
                 "cumulative_turnover": (
@@ -283,10 +330,30 @@ def build_operational_snapshot(
         }
     )
     held_tickers = sorted({row["ticker"] for row in holdings})
-    strategy_daily_pnl = sum(float(row["daily_pnl"]) for row in strategies if row.get("daily_pnl") is not None)
-    strategy_cumulative_pnl = sum(float(row["cumulative_pnl"]) for row in strategies if row.get("cumulative_pnl") is not None)
+    raw_latest_by_id = {}
+    for row in raw_strategy_daily:
+        raw_latest_by_id[row["strategy_id"]] = row
+    strategy_daily_pnl = sum(float(row["daily_pnl"]) for row in raw_latest_by_id.values() if row.get("daily_pnl") is not None)
+    strategy_cumulative_pnl = sum(float(row["cumulative_pnl"]) for row in raw_latest_by_id.values() if row.get("cumulative_pnl") is not None)
     trade_cost_total = sum(float(row["total_cost"]) for row in trades if row.get("total_cost") is not None)
-    strategy_cost_total = sum(float(row["transaction_cost"]) for row in strategy_daily if row.get("transaction_cost") is not None)
+    strategy_cost_total = sum(float(row["transaction_cost"]) for row in raw_strategy_daily if row.get("transaction_cost") is not None)
+    strategy_cost_reconciliation = {}
+    for strategy in strategies:
+        strategy_id = strategy["internal_id"]
+        selected_trades = trade_by_id.get(strategy_id, [])
+        selected_history = history_by_id.get(strategy_id, [])
+        trade_total = sum(float(row.get("total_cost") or 0) for row in selected_trades)
+        ledger_total = sum(float(row.get("transaction_cost") or 0) for row in selected_history)
+        strategy_cost_reconciliation[strategy_id] = {
+            "status": "RECONCILED" if abs(trade_total - ledger_total) <= 1e-8 else "REVIEW_REQUIRED",
+            "selected_strategy_trade_rows": len(selected_trades),
+            "selected_strategy_trade_row_cost": trade_total,
+            "selected_strategy_daily_cost": strategy.get("daily_cost"),
+            "selected_strategy_cumulative_cost": ledger_total,
+            "portfolio_trade_rows": len(trades),
+            "portfolio_cumulative_cost": official["cumulative_transaction_costs"],
+            "reconciliation_residual": trade_total - ledger_total,
+        }
     return {
         "snapshot_version": SNAPSHOT_VERSION,
         "snapshot_id": snapshot_id or f"ops-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{uuid4().hex[:8]}",
@@ -320,6 +387,35 @@ def build_operational_snapshot(
         "available_correlation_outputs": deepcopy(canonical["operational_status"].get("correlation")),
         "portfolio_daily": portfolio_daily,
         "strategy_daily": strategy_daily,
+        "initial_execution_validation": {
+            "status": "FAIL",
+            "signal_as_of_date": None,
+            "required_signal_as_of_date": "2026-06-03",
+            "signal_generated_at": None,
+            "data_cutoff": None,
+            "target_effective_date": "2026-06-04",
+            "execution_date": "2026-06-04",
+            "execution_convention": "RETROSPECTIVE_PAPER_BACKFILL",
+            "execution_price_source": None,
+            "reference_price": None,
+            "quantity": None,
+            "notional": None,
+            "transaction_cost": None,
+            "blocker": "Initial 2026-06-04 ledger rows are RETROSPECTIVE_PAPER_BACKFILL with blank signal_date and latest_signal_date=2026-06-04; no initial trade/reference-price artifact exists.",
+        },
+        "capital_reconciliation": {
+            "initial_shadow_capital": INITIAL_SHADOW_CAPITAL,
+            "top_level_active_sleeves": TOP_LEVEL_ACTIVE_SLEEVES,
+            "top_level_sleeve_weight": 1 / TOP_LEVEL_ACTIVE_SLEEVES,
+            "starting_capital_per_sleeve": INITIAL_SLEEVE_CAPITAL,
+            "combined_internal_constituents": 16,
+            "combined_internal_weight": 1 / 16,
+            "combined_starting_capital": INITIAL_SLEEVE_CAPITAL,
+            "portfolio_ending_nav": official["nav"],
+            "portfolio_residual": None,
+            "basis": "Top-level strategy analytics corrected from legacy 1/16 backfill to canonical 1/17; raw ledger remains immutable evidence.",
+        },
+        "strategy_cost_reconciliation": strategy_cost_reconciliation,
         "operational_status": deepcopy(canonical["operational_status"]),
         "pending_membership": deepcopy(canonical["pending_membership"][0]) if canonical["pending_membership"] else None,
         "operational_universe": {
@@ -368,11 +464,12 @@ def load_or_build_operational_snapshot(root: Path) -> dict[str, Any]:
             return existing
     canonical = _read_json(paths["canonical"], {})
     source = _read_json(paths["source_bundle"], {}).get("shadow_live", {})
+    research = load_strategy_research_artifacts(root, canonical["strategies"])
     snapshot = build_operational_snapshot(
         canonical,
         decisions=read_decisions(root),
         operational_pricing_universe_size=source.get("operational_pricing_universe_size"),
-        strategy_research_details=source.get("strategy_details"),
+        strategy_research_details=research,
     )
     _atomic_write_json(paths["snapshot"], snapshot)
     return snapshot
@@ -444,12 +541,13 @@ def refresh_operational_snapshot(
                     "next_refresh": (now + timedelta(seconds=REFRESH_INTERVAL_SECONDS)).isoformat(),
                 },
             }
+            research = load_strategy_research_artifacts(root, canonical["strategies"])
             snapshot = build_operational_snapshot(
                 canonical,
                 intraday=intraday,
                 decisions=read_decisions(root),
                 operational_pricing_universe_size=source.get("operational_pricing_universe_size"),
-                strategy_research_details=source.get("strategy_details"),
+                strategy_research_details=research,
                 refresh_status="SUCCESS",
             )
             _atomic_write_json(paths["snapshot"], snapshot)
@@ -518,6 +616,7 @@ def persist_decision(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     _atomic_write_json(_paths(root)["decisions"], decisions)
     prior = load_or_build_operational_snapshot(root)
     source = _read_json(_paths(root)["source_bundle"], {}).get("shadow_live", {})
+    research = load_strategy_research_artifacts(root, canonical["strategies"])
     snapshot = build_operational_snapshot(
         canonical,
         intraday={
@@ -543,7 +642,7 @@ def persist_decision(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
         } if prior.get("intraday_estimate", {}).get("provider") else None,
         decisions=decisions,
         operational_pricing_universe_size=source.get("operational_pricing_universe_size"),
-        strategy_research_details=source.get("strategy_details"),
+        strategy_research_details=research,
         refresh_status="DECISION_RECORDED",
     )
     _atomic_write_json(_paths(root)["snapshot"], snapshot)

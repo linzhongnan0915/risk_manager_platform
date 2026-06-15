@@ -14,6 +14,7 @@ from src.reporting.operational_snapshot import (
     refresh_operational_snapshot,
     snapshot_refresh_lock,
 )
+from src.reporting.strategy_research_artifacts import load_strategy_research_artifacts
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,7 +40,7 @@ def _digest(path: Path) -> str:
 def test_snapshot_fields_identity_costs_exposure_and_contributor_scale():
     canonical = _canonical()
     snapshot = build_operational_snapshot(canonical, generated_at="2026-06-14T12:00:00+00:00")
-    assert snapshot["snapshot_version"] == "3.2.0"
+    assert snapshot["snapshot_version"] == "3.3.0"
     assert snapshot["official_daily"]["accounting_label"] == "OFFICIAL_DAILY"
     assert snapshot["intraday_estimate"]["written_to_official_ledger"] is False
     assert snapshot["strategies"][0]["display_id"] == "#COMBINED"
@@ -69,6 +70,12 @@ def test_snapshot_fields_identity_costs_exposure_and_contributor_scale():
     assert snapshot["cost_reconciliation"]["trade_to_portfolio_residual"] == pytest.approx(0, abs=1e-8)
     assert snapshot["cost_reconciliation"]["status"] == "RECONCILED"
     assert snapshot["cost_reconciliation"]["excluded_rows"] == 0
+    assert snapshot["capital_reconciliation"]["starting_capital_per_sleeve"] == pytest.approx(1_000_000 / 17)
+    assert snapshot["initial_execution_validation"]["status"] == "FAIL"
+    assert snapshot["initial_execution_validation"]["signal_as_of_date"] is None
+    selected = snapshot["strategy_cost_reconciliation"]["C3A1_002"]
+    assert selected["selected_strategy_trade_rows"] < selected["portfolio_trade_rows"]
+    assert selected["selected_strategy_trade_row_cost"] == pytest.approx(selected["selected_strategy_cumulative_cost"])
 
     for strategy in snapshot["strategies"][1:-1]:
         holdings = [row for row in snapshot["holdings"] if row["strategy_id"] == strategy["internal_id"]]
@@ -81,6 +88,10 @@ def test_snapshot_fields_identity_costs_exposure_and_contributor_scale():
         assert strategy["cumulative_cost"] == pytest.approx(sum(float(row["transaction_cost_amount"]) for row in trades))
         assert strategy["observation_count"] > 1
         assert len([row for row in snapshot["strategy_daily"] if row["strategy_id"] == strategy["internal_id"]]) == strategy["observation_count"]
+        history = [row for row in snapshot["strategy_daily"] if row["strategy_id"] == strategy["internal_id"]]
+        assert history[0]["beginning_sleeve_nav"] == pytest.approx(1_000_000 / 17)
+        assert strategy["current_drawdown"] == pytest.approx(history[-1]["current_drawdown"])
+        assert strategy["max_drawdown"] == pytest.approx(min(row["current_drawdown"] for row in history))
 
     visible = snapshot["top_contributors"] + snapshot["top_detractors"]
     denominator = max(abs(row["daily_pnl"]) for row in visible)
@@ -179,3 +190,14 @@ def test_strategy_monitor_snapshot_separates_held_coverage_and_full_universe():
     assert universe["current_price_covered_ticker_count"] is None
     assert universe["operational_pricing_universe_size"] == 301
     assert universe["held_ticker_coverage_scope"] != universe["pricing_universe_scope"]
+
+
+def test_connected_historical_research_uses_deployable_series_without_leakage():
+    evidence = load_strategy_research_artifacts(ROOT, _canonical()["strategies"])
+    connected = evidence["C3A1_002"]
+    assert connected["research_status"] == "CONNECTED"
+    assert connected["research_metrics"]["observation_count"] == 2120
+    assert connected["research_metrics"]["rolling_63d_sharpe_latest"] is not None
+    assert len(connected["research_series"]["net_equity"]) == 2120
+    assert "D:/" not in connected["evidence_artifact"]
+    assert evidence["C3A1_003"]["research_series"] == {}

@@ -1,0 +1,22 @@
+{
+  "version": "1.0.0",
+  "entries": {
+    "C3A1_002": {
+      "display_id": "#000001",
+      "strategy_name": "Relative Strength 12-1",
+      "registry_entry": "src.strategies.c3a1_registry:C3A1_002",
+      "research_summary_artifact": "data/research/canonical/C3A1_002/summary.json",
+      "research_return_series_artifact": "data/research/canonical/C3A1_002/daily_returns.csv",
+      "validation_artifact": null,
+      "holdout_artifact": null,
+      "oos_artifact": null,
+      "stress_test_artifact": null,
+      "research_commit": "LEGACY_SOURCE_COMMIT_NOT_RECORDED",
+      "source_provenance": "D:/Global_Ai/risk_manager_platform/output/research/strategy_factory_v1/C3A1_002",
+      "mapping_status": "CONNECTED",
+      "blocker": "Validation, holdout, OOS, and stress-test artifacts were not generated in the migrated Strategy Factory baseline."
+    }
+  },
+  "default_status": "ARTIFACT_EXISTS_API_NOT_CONNECTED",
+  "default_blocker": "Repository search found strategy research outputs, but no deployable canonical summary/return-series mapping has been verified for this strategy."
+}

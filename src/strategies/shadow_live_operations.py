@@ -39,6 +39,8 @@ ACTIVE_COUNT = len(CURRENT_ACTIVE_IDS)
 EQUAL_WEIGHT = 1 / ACTIVE_COUNT
 LEGACY_ACTIVE_COUNT = len(LEGACY_ACTIVE_IDS)
 LEGACY_EQUAL_WEIGHT = 1 / LEGACY_ACTIVE_COUNT
+TOP_LEVEL_ACTIVE_COUNT = LEGACY_ACTIVE_COUNT + 1
+TOP_LEVEL_EQUAL_WEIGHT = 1 / TOP_LEVEL_ACTIVE_COUNT
 OUTPUT_ROOT = Path("output/shadow_live")
 SHADOW_BUNDLE = Path("dashboard/data/shadow_live_bundle.json")
 RAW_CACHE = OUTPUT_ROOT / "raw_cache/ohlcv.csv"
@@ -152,7 +154,7 @@ def run_accepted_series_backfill(project_root: str | Path, *, freeze_date: str |
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
 
     strategy_rows, portfolio_rows = [], []
-    sleeve_nav = {item["strategy_id"]: INITIAL_CAPITAL * LEGACY_EQUAL_WEIGHT for item in active}
+    sleeve_nav = {item["strategy_id"]: INITIAL_CAPITAL * TOP_LEVEL_EQUAL_WEIGHT for item in active}
     sleeve_peak = sleeve_nav.copy()
     portfolio_nav = INITIAL_CAPITAL
     portfolio_peak = INITIAL_CAPITAL
@@ -178,10 +180,10 @@ def run_accepted_series_backfill(project_root: str | Path, *, freeze_date: str |
             shorts = holdings.get("current_short_holdings") or []
             strategy_rows.append({
                 "strategy_id": strategy_id, "strategy_name": backtest.get("name", strategy_id), "date": date,
-                "open_to_open_interval": f"{date}_OPEN_TO_NEXT_OPEN", "sleeve_weight": LEGACY_EQUAL_WEIGHT,
+                "open_to_open_interval": f"{date}_OPEN_TO_NEXT_OPEN", "sleeve_weight": TOP_LEVEL_EQUAL_WEIGHT,
                 "beginning_sleeve_nav": beginning, "ending_sleeve_nav": ending, "gross_return": gross_return,
                 "net_return": net_return, "daily_pnl": net_pnl, "cumulative_pnl": cumulative_strategy_pnl[strategy_id],
-                "cumulative_return": ending / (INITIAL_CAPITAL * LEGACY_EQUAL_WEIGHT) - 1, "current_drawdown": _drawdown(ending, sleeve_peak[strategy_id]),
+                "cumulative_return": ending / (INITIAL_CAPITAL * TOP_LEVEL_EQUAL_WEIGHT) - 1, "current_drawdown": _drawdown(ending, sleeve_peak[strategy_id]),
                 "turnover": cost / beginning / .0005 if beginning and cost else 0.0, "transaction_cost": cost,
                 "gross_exposure": sum(abs(float(row.get("weight", 0))) for row in longs + shorts),
                 "net_exposure": sum(float(row.get("weight", 0)) for row in longs + shorts),
@@ -226,7 +228,7 @@ def run_accepted_series_backfill(project_root: str | Path, *, freeze_date: str |
             holdings_rows.append({
                 "date": latest_measurable, "strategy_id": item["strategy_id"], "ticker": row["ticker"],
                 "side": "LONG" if weight > 0 else "SHORT", "target_weight": weight,
-                "portfolio_weight": weight * LEGACY_EQUAL_WEIGHT, "simulated_quantity": np.nan,
+                "portfolio_weight": weight * TOP_LEVEL_EQUAL_WEIGHT, "simulated_quantity": np.nan,
                 "simulated_notional": weight * nav, "entry_price": np.nan, "latest_price": np.nan,
                 "unrealized_pnl": np.nan, "realized_pnl": 0.0, "holding_days": np.nan,
                 "signal_source": catalog["source"], "run_id": run_id, "record_label": BACKFILL_LABEL,
@@ -246,7 +248,7 @@ def run_accepted_series_backfill(project_root: str | Path, *, freeze_date: str |
         "strategy_pnl_sums_to_portfolio_pnl": bool(np.allclose(strategy_pnl_by_date, portfolio_pnl_by_date)),
         "strategy_costs_sum_to_portfolio_costs": bool(np.isclose(strategy_cost, portfolio_cost)),
         "trade_log_costs_match_ledger_costs": bool(np.isclose(0.0, portfolio_cost)),
-        "active_sleeves_equal_1_16": bool((strategy_frame.sleeve_weight == LEGACY_EQUAL_WEIGHT).all()),
+        "active_sleeves_equal_top_level_1_17": bool((strategy_frame.sleeve_weight == TOP_LEVEL_EQUAL_WEIGHT).all()),
         "weights_sum_to_one": bool(np.isclose(latest_strategy.sleeve_weight.sum(), 1.0)),
         "no_non_active_strategy": set(strategy_frame.strategy_id) == set(series),
         "combined_portfolio_excluded": "COMBINED_PORTFOLIO_V1" not in set(strategy_frame.strategy_id),
