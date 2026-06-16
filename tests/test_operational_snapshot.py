@@ -226,15 +226,27 @@ def test_intraday_refresh_reprices_holdings_strategies_combined_and_contributors
     assert all(row["estimated_daily_pnl"] is not None for row in ordinary)
     assert all(row["intraday_estimated_pnl"] == row["estimated_daily_pnl"] for row in ordinary)
     assert all(row["intraday_estimated_nav"] == pytest.approx(row["ending_nav"] + row["intraday_estimated_pnl"]) for row in ordinary)
+    assert all(row["strategy_nav"] == pytest.approx(row["ending_nav"] + row["intraday_estimated_pnl"]) for row in ordinary)
+    assert all(row["strategy_daily_pnl"] == pytest.approx(row["intraday_estimated_pnl"]) for row in ordinary)
+    assert all(row["strategy_daily_return"] == pytest.approx(row["intraday_estimated_pnl"] / row["ending_nav"]) for row in ordinary)
     assert all(row["intraday_estimate_unavailable_reason"] is None for row in ordinary)
     assert all(row["latest_delayed_price_as_of"] == "2026-06-15T10:05:00-04:00" for row in ordinary)
+    assert all(row["price_as_of"] == "2026-06-15T10:05:00-04:00" for row in ordinary)
     assert all(row["price_coverage"]["status"] == "COMPLETE" for row in ordinary)
+    assert all(row["data_freshness_status"] == "DELAYED" for row in ordinary)
+    assert all(row["snapshot_id"] == second["snapshot_id"] for row in ordinary)
+    assert all(row["artifact_version"] == second["snapshot_version"] for row in ordinary)
+    assert all(row["latest_signal_date"] for row in ordinary)
+    assert all(row["latest_execution_date"] for row in ordinary)
+    assert all(row["latest_metric_date"] for row in ordinary)
     assert combined["estimated_daily_pnl"] == pytest.approx(
         sum(row["estimated_daily_pnl"] for row in ordinary) / len(ordinary)
     )
     assert combined["estimated_strategy_nav"] == pytest.approx(combined["ending_nav"] + combined["estimated_daily_pnl"])
     assert combined["intraday_estimated_pnl"] == pytest.approx(combined["estimated_daily_pnl"])
     assert combined["intraday_estimated_nav"] == pytest.approx(combined["estimated_strategy_nav"])
+    assert combined["strategy_daily_pnl"] == pytest.approx(combined["estimated_daily_pnl"])
+    assert combined["strategy_nav"] == pytest.approx(combined["estimated_strategy_nav"])
     assert combined["data_state"] == "DERIVED_COMPLETE"
     assert combined["daily_pnl"] is not None
     assert combined["cumulative_pnl"] is not None
@@ -244,11 +256,198 @@ def test_intraday_refresh_reprices_holdings_strategies_combined_and_contributors
     assert wq["intraday_estimated_pnl"] is None
     assert wq["intraday_estimated_nav"] is None
     assert wq["intraday_estimate_unavailable_reason"] == "Pre-operational"
+    assert wq["data_freshness_status"] == "PRE_OPERATIONAL"
+    assert wq["latest_metric_date"] is None
+    assert all(row.get("market_value") is not None for row in second["holdings"])
+    assert all(row.get("latest_price_timestamp") == "2026-06-15T10:05:00-04:00" for row in second["holdings"])
+    assert second["portfolio_summary"]["mark_to_market_nav"] == pytest.approx(second["intraday_estimate"]["estimated_nav"])
+    assert second["portfolio_summary"]["mark_to_market_daily_pnl"] == pytest.approx(second["intraday_estimate"]["estimated_pnl"])
+    assert second["portfolio_summary"]["mark_to_market_daily_return"] == pytest.approx(
+        second["intraday_estimate"]["estimated_pnl"] / second["official_daily"]["nav"]
+    )
+    assert second["mark_to_market_reconciliation"]["status"] == "RECONCILED"
+    assert second["mark_to_market_reconciliation"]["strategy_rows_snapshot_id_match"] is True
+    assert second["mark_to_market_reconciliation"]["strategy_detail_snapshot_id_match"] is True
+    assert second["mark_to_market_reconciliation"]["combined_pnl_residual"] == pytest.approx(0, abs=1e-8)
+    assert second["mark_to_market_ledger"]["scope"] == "Portfolio NAV - official operational mark-to-market ledger"
+    assert all("date" in point and "value" in point for point in second["mark_to_market_ledger"]["points"])
+    assert second["mark_to_market_ledger"]["points"][-1]["source_snapshot_id"] == second["snapshot_id"]
     visible = second["top_contributors"] + second["top_detractors"]
     denominator = max(abs(row["daily_pnl"]) for row in visible)
     assert denominator > 0
     assert all(row["contribution_basis"] == "INTRADAY_ESTIMATE" for row in visible)
     assert all(row["bar_width_percent"] == pytest.approx(abs(row["daily_pnl"]) / denominator * 100) for row in visible)
+
+
+def test_yfinance_price_refresh_updates_strategy_level_nav_and_pnl(tmp_path: Path):
+    root = _copy_root(tmp_path)
+
+    def fake_fetch(tickers, **kwargs):
+        return {
+            "provider": "yfinance",
+            "rows": [
+                {
+                    "ticker": ticker,
+                    "source_ticker": ticker,
+                    "close": 102.0,
+                    "intraday_return_from_open": 0.0025,
+                    "observation_ts_et": "2026-06-15T11:00:00-04:00",
+                }
+                for ticker in tickers
+            ],
+            "missing_tickers": [],
+            "stale_tickers": [],
+            "latest_observation_ts_et": "2026-06-15T11:00:00-04:00",
+            "latest_completed_bar_ts_et": "2026-06-15T11:00:00-04:00",
+        }
+
+    snapshot = refresh_operational_snapshot(root, fetch_fn=fake_fetch)
+    strategy = next(
+        row for row in snapshot["strategies"]
+        if row["membership_state"] == "executed" and row["internal_id"] != "COMBINED_PORTFOLIO"
+    )
+    assert strategy["mark_to_market_source"] == "YFINANCE_DELAYED_PRICE"
+    assert strategy["strategy_daily_pnl"] == pytest.approx(strategy["intraday_estimated_pnl"])
+    assert strategy["strategy_nav"] == pytest.approx(strategy["ending_nav"] + strategy["strategy_daily_pnl"])
+    assert strategy["price_as_of"] == "2026-06-15T11:00:00-04:00"
+
+
+def test_strategy_level_metrics_refresh_after_api_refresh(tmp_path: Path):
+    root = _copy_root(tmp_path)
+    moved_ticker = "ABG"
+
+    def price_rows(tickers: list[str], base_return: float, timestamp: str) -> list[dict[str, object]]:
+        return [
+            {
+                "ticker": ticker,
+                "source_ticker": ticker,
+                "close": 101.0 + index,
+                "intraday_return_from_open": base_return if ticker == moved_ticker else 0.0,
+                "observation_ts_et": timestamp,
+            }
+            for index, ticker in enumerate(tickers)
+        ]
+
+    first = refresh_operational_snapshot(
+        root,
+        fetch_fn=lambda tickers, **kwargs: {
+            "provider": "yfinance",
+            "rows": price_rows(tickers, 0.001, "2026-06-15T10:00:00-04:00"),
+            "missing_tickers": [],
+            "stale_tickers": [],
+            "latest_observation_ts_et": "2026-06-15T10:00:00-04:00",
+            "latest_completed_bar_ts_et": "2026-06-15T10:00:00-04:00",
+        },
+    )
+    second = refresh_operational_snapshot(
+        root,
+        fetch_fn=lambda tickers, **kwargs: {
+            "provider": "yfinance",
+            "rows": price_rows(tickers, 0.003, "2026-06-15T10:05:00-04:00"),
+            "missing_tickers": [],
+            "stale_tickers": [],
+            "latest_observation_ts_et": "2026-06-15T10:05:00-04:00",
+            "latest_completed_bar_ts_et": "2026-06-15T10:05:00-04:00",
+        },
+    )
+    first_by_id = {row["internal_id"]: row for row in first["strategies"]}
+    second_by_id = {row["internal_id"]: row for row in second["strategies"]}
+    changed_strategy_ids = [
+        strategy_id
+        for strategy_id, row in first_by_id.items()
+        if strategy_id in second_by_id
+        and row.get("membership_state") == "executed"
+        and strategy_id not in {"COMBINED_PORTFOLIO", "WQ_ALPHA_018"}
+        and second_by_id[strategy_id].get("strategy_daily_pnl") != row.get("strategy_daily_pnl")
+    ]
+    assert changed_strategy_ids
+    strategy_id = changed_strategy_ids[0]
+    assert second_by_id[strategy_id]["strategy_nav"] != first_by_id[strategy_id]["strategy_nav"]
+    assert second_by_id[strategy_id]["price_as_of"] == "2026-06-15T10:05:00-04:00"
+
+
+def test_portfolio_and_strategy_views_share_same_artifact_version(tmp_path: Path):
+    root = _copy_root(tmp_path)
+    snapshot = refresh_operational_snapshot(
+        root,
+        fetch_fn=lambda tickers, **kwargs: {
+            "provider": "yfinance",
+            "rows": [
+                {"ticker": ticker, "source_ticker": ticker, "close": 101.0, "intraday_return_from_open": 0.001, "observation_ts_et": "2026-06-15T10:00:00-04:00"}
+                for ticker in tickers
+            ],
+            "missing_tickers": [],
+            "stale_tickers": [],
+            "latest_observation_ts_et": "2026-06-15T10:00:00-04:00",
+            "latest_completed_bar_ts_et": "2026-06-15T10:00:00-04:00",
+        },
+    )
+    assert snapshot["portfolio_summary"]["source_snapshot_id"] == snapshot["snapshot_id"]
+    assert all(row["snapshot_id"] == snapshot["snapshot_id"] for row in snapshot["strategies"])
+    assert snapshot["mark_to_market_reconciliation"]["strategy_rows_snapshot_id_match"] is True
+
+
+def test_strategy_latest_dates_are_displayed():
+    snapshot = build_operational_snapshot(_canonical())
+    active = next(row for row in snapshot["strategies"] if row["internal_id"] == "C3A1_002")
+    assert active["latest_signal_date"]
+    assert active["latest_execution_date"]
+    assert active["latest_metric_date"]
+    assert active["metric_source"] == "OFFICIAL_DAILY_LEDGER"
+
+
+def test_combined_portfolio_reconciles_to_strategy_level_marks(tmp_path: Path):
+    root = _copy_root(tmp_path)
+    snapshot = refresh_operational_snapshot(
+        root,
+        fetch_fn=lambda tickers, **kwargs: {
+            "provider": "yfinance",
+            "rows": [
+                {"ticker": ticker, "source_ticker": ticker, "close": 101.0, "intraday_return_from_open": 0.001, "observation_ts_et": "2026-06-15T10:00:00-04:00"}
+                for ticker in tickers
+            ],
+            "missing_tickers": [],
+            "stale_tickers": [],
+            "latest_observation_ts_et": "2026-06-15T10:00:00-04:00",
+            "latest_completed_bar_ts_et": "2026-06-15T10:00:00-04:00",
+        },
+    )
+    recon = snapshot["mark_to_market_reconciliation"]
+    assert recon["status"] == "RECONCILED"
+    assert recon["combined_pnl_residual"] == pytest.approx(0, abs=1e-8)
+
+
+def test_stale_strategy_data_not_rendered_as_healthy(tmp_path: Path):
+    root = _copy_root(tmp_path)
+    baseline = refresh_operational_snapshot(
+        root,
+        fetch_fn=lambda tickers, **kwargs: {
+            "provider": "yfinance",
+            "rows": [
+                {"ticker": ticker, "source_ticker": ticker, "close": 101.0, "intraday_return_from_open": 0.001, "observation_ts_et": "2026-06-15T10:00:00-04:00"}
+                for ticker in tickers
+            ],
+            "missing_tickers": [],
+            "stale_tickers": [],
+            "latest_observation_ts_et": "2026-06-15T10:00:00-04:00",
+            "latest_completed_bar_ts_et": "2026-06-15T10:00:00-04:00",
+        },
+    )
+    refresh_operational_snapshot(
+        root,
+        fetch_fn=lambda tickers, **kwargs: {
+            "provider": "yfinance",
+            "rows": [],
+            "missing_tickers": tickers,
+            "stale_tickers": [],
+            "latest_observation_ts_et": None,
+        },
+    )
+    stale = json.loads((root / "output/operational_snapshot.json").read_text())
+    assert stale["data_freshness"] == "STALE"
+    assert stale["mark_to_market_reconciliation"]["status"] == "STALE_DATA"
+    assert stale["mark_to_market_reconciliation"]["data_freshness_status"] == "STALE"
+    assert stale["snapshot_id"] == baseline["snapshot_id"]
 
 
 def test_missing_delayed_prices_mark_snapshot_stale_without_zeroing_pnl(tmp_path: Path):

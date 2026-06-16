@@ -54,15 +54,17 @@ const fallbackArtifact = {
 };
 
 function money(value) {
+  if (value == null || !Number.isFinite(Number(value))) return "N/A";
   return value.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
 }
 
 function pct(value, digits = 1) {
+  if (value == null || !Number.isFinite(Number(value))) return "N/A";
   return `${(value * 100).toFixed(digits)}%`;
 }
 
 function num(value, digits = 2) {
-  return Number.isFinite(value) ? value.toFixed(digits) : "0.00";
+  return Number.isFinite(Number(value)) ? Number(value).toFixed(digits) : "N/A";
 }
 
 function humanize(value, fallback = "Not available") {
@@ -2072,6 +2074,14 @@ function drawSingleMetricChart(canvas, values = [], options = {}) {
     : (options.format ? options.format(latest) : num(latest, 2));
   ctx.fillText(latestLabel, w - 8, 12);
   ctx.textAlign = "left";
+}
+
+function drawDateAlignedMetricChart(canvas, points = [], options = {}) {
+  if (!canvas) return;
+  const valid = (points || []).filter((point) => point?.date && Number.isFinite(Number(point.value)));
+  drawSingleMetricChart(canvas, valid.map((point) => Number(point.value)), options);
+  canvas.dataset.pointDates = JSON.stringify(valid.map((point) => point.date));
+  canvas.dataset.chartScope = options.scope || "";
 }
 
 function drawDualAxisChart(canvas, series, options = {}) {
@@ -4421,7 +4431,7 @@ function buildOperationalProductionShell() {
 
   operationalPanel("Daily Performance").innerHTML = `
     <section class="operational-page">
-      <article class="panel v2-panel"><div class="panel-title">Combined Portfolio Daily Performance</div><canvas id="operationalNavCanvas" width="900" height="260"></canvas></article>
+      <article class="panel v2-panel"><div class="panel-title">Portfolio NAV - official operational mark-to-market ledger</div><p class="status-muted" id="operationalNavScope">Date-aligned portfolio NAV points from the latest operational snapshot.</p><canvas id="operationalNavCanvas" width="900" height="260"></canvas></article>
       <article class="panel v2-panel"><div class="table-viewport"><div class="table-scroll"><table class="data-table dense sticky-head" id="dailyPortfolioLedger"></table></div></div></article>
       <article class="panel v2-panel"><div class="panel-title">Latest Strategy Daily Performance</div><div class="table-viewport"><div class="table-scroll"><table class="data-table dense sticky-head" id="dailyStrategyLedger"></table></div></div></article>
     </section>`;
@@ -4580,7 +4590,11 @@ function openOperationalStrategyDetail(strategyId) {
 function renderOperationalDailyPerformance(artifact) {
   const shadow = artifact.shadow_live;
   const ledger = shadow.portfolio_ledger || [];
-  drawSingleMetricChart(document.getElementById("operationalNavCanvas"), ledger.map((row)=>row.ending_nav), { color: "#66d9ef", emptyMessage: "No completed portfolio intervals." });
+  const mtmPoints = artifact.mark_to_market_ledger?.points || ledger.map((row)=>({ date: row.date, value: row.ending_nav }));
+  const scope = artifact.mark_to_market_ledger?.scope || "Portfolio NAV - official operational mark-to-market ledger";
+  const scopeNode = document.getElementById("operationalNavScope");
+  if (scopeNode) scopeNode.textContent = `${scope}; snapshot ${artifact.snapshot_id || artifact.as_of_date || "N/A"}`;
+  drawDateAlignedMetricChart(document.getElementById("operationalNavCanvas"), mtmPoints, { color: "#66d9ef", emptyMessage: "No completed portfolio intervals.", scope });
   document.getElementById("dailyPortfolioLedger").innerHTML = `<tr><th>Date</th><th>Segment</th><th>Beginning NAV</th><th>Gross P&L</th><th>Cost</th><th>Net P&L</th><th>Daily Return</th><th>Ending NAV</th><th>Cumulative Return</th><th>Cumulative P&L</th><th>Drawdown</th><th>N</th><th>Weight</th></tr>${ledger.map((row)=>`<tr><td>${row.date}</td><td>${row.record_label}</td><td>${money(row.beginning_nav)}</td><td>${money(row.gross_pnl)}</td><td>${money(row.transaction_cost)}</td><td>${money(row.net_pnl)}</td><td>${pct(row.daily_return,3)}</td><td>${money(row.ending_nav)}</td><td>${pct(row.cumulative_return,3)}</td><td>${money(row.cumulative_pnl)}</td><td>${pct(row.current_drawdown,3)}</td><td>${row.active_count}</td><td>${pct(row.equal_strategy_weight,4)}</td></tr>`).join("")}`;
   const rows = shadow.strategy_summary || [];
   document.getElementById("dailyStrategyLedger").innerHTML = `<tr><th>Strategy</th><th>Interval</th><th>Daily Return</th><th>Daily P&L</th><th>Cumulative Return</th><th>Cumulative P&L</th><th>Cost</th><th>Segment</th></tr>${rows.map((row)=>`<tr><td>${row.strategy_id}</td><td>${row.open_to_open_interval}</td><td>${pct(row.net_return,3)}</td><td>${money(row.daily_pnl)}</td><td>${pct(row.cumulative_return,3)}</td><td>${money(row.cumulative_pnl)}</td><td>${money(row.transaction_cost)}</td><td>${row.record_label}</td></tr>`).join("")}`;

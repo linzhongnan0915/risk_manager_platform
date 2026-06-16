@@ -10,12 +10,12 @@ const UI = (() => {
     const normalized = Object.is(Number(value), -0) ? 0 : Number(value);
     return normalized.toLocaleString("en-US", options);
   };
-  const money = (value) => value == null ? "Unavailable" : displayNumber(value, {
+  const money = (value) => value == null || !Number.isFinite(Number(value)) ? "Unavailable" : displayNumber(value, {
     style: "currency", currency: "USD", maximumFractionDigits: 0,
   });
-  const percent = (value, digits = 2) => value == null ? "Unavailable"
+  const percent = (value, digits = 2) => value == null || !Number.isFinite(Number(value)) ? "Unavailable"
     : `${displayNumber(Number(value) * 100, { minimumFractionDigits: digits, maximumFractionDigits: digits })}%`;
-  const toneForNumber = (value) => value == null ? "unavailable" : Number(value) >= 0 ? "positive" : "negative";
+  const toneForNumber = (value) => value == null || !Number.isFinite(Number(value)) ? "unavailable" : Number(value) >= 0 ? "positive" : "negative";
 
   const StatusBadge = ({ label, tone = "warning", dot = false }) =>
     `<span class="status-badge ${escapeHtml(tone)}">${dot ? '<i aria-hidden="true"></i>' : ""}${escapeHtml(label)}</span>`;

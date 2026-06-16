@@ -406,7 +406,24 @@ class WorkstationHandler(BaseHTTPRequestHandler):
                     artifact = self._load_artifact()
                     snapshot = read_latest_snapshot_payload(self._intraday_config())
                     overlay = self._overlay_from_intraday_snapshot(snapshot, artifact)
-                    result = {**result, **overlay, "ok": True}
+                    operational = refresh_operational_snapshot(self.server_root)
+                    if operational.get("ok"):
+                        result = {
+                            **result,
+                            **overlay,
+                            "ok": True,
+                            "canonical_operational_snapshot_id": operational.get("snapshot_id"),
+                            "canonical_operational_snapshot": operational,
+                            "canonical_refresh_scope": "holding-to-strategy-to-portfolio mark-to-market",
+                        }
+                    else:
+                        result = {
+                            **result,
+                            **overlay,
+                            "ok": False,
+                            "canonical_refresh_error": operational.get("error"),
+                            "canonical_refresh_scope": "FAILED_CANONICAL_OPERATIONAL_SNAPSHOT",
+                        }
                 status = 200 if result.get("ok") else 409 if result.get("error") == "refresh_already_in_progress" else 500
                 self._send_json(result, status=status)
             except Exception as exc:

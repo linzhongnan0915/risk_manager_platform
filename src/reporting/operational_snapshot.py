@@ -423,6 +423,9 @@ def build_operational_snapshot(
 ) -> dict[str, Any]:
     """Build the API snapshot while keeping official and intraday accounting separate."""
     generated = generated_at or datetime.now(timezone.utc).isoformat()
+    resolved_snapshot_id = snapshot_id or f"ops-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{uuid4().hex[:8]}"
+    refresh_meta = (intraday or {}).get("refresh_meta") or {}
+    data_freshness = refresh_meta.get("data_freshness") or ("DELAYED" if intraday else "OFFICIAL_CLOSE")
     portfolio_daily = []
     for source_row in canonical["portfolio_daily"]:
         row = deepcopy(source_row)
@@ -575,9 +578,26 @@ def build_operational_snapshot(
             current_operational_status = strategy_history[-1]["execution_provenance"]
         else:
             current_operational_status = "PENDING_EXECUTION"
+        mark_to_market_nav = intraday_nav if intraday_nav is not None else daily.get("ending_sleeve_nav")
+        mark_to_market_pnl = intraday_pnl if intraday_pnl is not None else daily.get("daily_pnl")
+        mark_to_market_return = (
+            intraday_pnl / daily.get("ending_sleeve_nav")
+            if intraday_pnl is not None and daily.get("ending_sleeve_nav") else daily.get("net_return")
+        )
+        if source.get("membership_state") == "approved_pending":
+            freshness_status = "PRE_OPERATIONAL"
+        elif intraday and intraday_pnl is None:
+            freshness_status = "STALE_DATA" if data_freshness == "STALE" else "DATA_MISSING"
+        elif intraday:
+            freshness_status = data_freshness
+        else:
+            freshness_status = "OFFICIAL_CLOSE"
+        latest_metric_date = daily.get("date") or source.get("latest_signal_date")
         strategy_record = {
                 **deepcopy(source),
                 **metadata_by_id[internal_id],
+                "snapshot_id": resolved_snapshot_id,
+                "artifact_version": SNAPSHOT_VERSION,
                 "sleeve_weight": None if source.get("membership_state") == "approved_pending" else 1 / TOP_LEVEL_ACTIVE_SLEEVES,
                 "combined_portfolio_contribution": None,
                 "initial_sleeve_capital": INITIAL_SLEEVE_CAPITAL,
@@ -621,11 +641,25 @@ def build_operational_snapshot(
                 "short_count": sum(value < 0 for value in current_weights) if current else None,
                 "holdings_count": len(current) if current else (0 if source["membership_state"] == "approved_pending" else None),
                 "last_signal": source.get("latest_signal_date"),
+                "latest_signal_date": source.get("latest_signal_date"),
                 "last_rebalance": (
                     None if source.get("data_status") == "DATA_PENDING"
                     else _last_rebalance(internal_id, trades, _first_date(strategy_history))
                 ),
                 "last_execution": latest_execution,
+                "latest_execution_date": latest_execution,
+                "latest_metric_date": latest_metric_date,
+                "metric_source": "OFFICIAL_DAILY_LEDGER",
+                "analytics_metric_source": "RESEARCH_ARTIFACT_AS_OF" if research_by_id.get(internal_id) else "NOT_AVAILABLE",
+                "data_freshness_status": freshness_status,
+                "mark_to_market_source": "YFINANCE_DELAYED_PRICE" if intraday_pnl is not None else "OFFICIAL_DAILY_LEDGER",
+                "price_as_of": (intraday or {}).get("market_data_as_of"),
+                "strategy_nav": mark_to_market_nav,
+                "strategy_daily_pnl": mark_to_market_pnl,
+                "strategy_daily_return": mark_to_market_return,
+                "mark_to_market_nav": mark_to_market_nav,
+                "mark_to_market_daily_pnl": mark_to_market_pnl,
+                "mark_to_market_daily_return": mark_to_market_return,
                 "estimated_daily_pnl": intraday_pnl,
                 "intraday_estimated_pnl": intraday_pnl,
                 "estimated_strategy_nav": intraday_nav,
@@ -721,7 +755,6 @@ def build_operational_snapshot(
         "residual_pnl": (intraday or {}).get("residual_pnl"),
         "written_to_official_ledger": False,
     }
-    refresh_meta = (intraday or {}).get("refresh_meta") or {}
     decision_rows = decisions or []
     portfolio_summary = deepcopy(canonical["portfolio_summary"])
     portfolio_summary.update(
@@ -733,6 +766,15 @@ def build_operational_snapshot(
             "official_daily_pnl": official["daily_net_pnl"],
             "intraday_estimated_nav": intraday_estimate["estimated_nav"],
             "intraday_estimated_pnl": intraday_estimate["estimated_pnl"],
+            "mark_to_market_nav": intraday_estimate["estimated_nav"] if intraday_estimate["estimated_nav"] is not None else official["nav"],
+            "mark_to_market_daily_pnl": intraday_estimate["estimated_pnl"] if intraday_estimate["estimated_pnl"] is not None else official["daily_net_pnl"],
+            "mark_to_market_daily_return": (
+                intraday_estimate["estimated_pnl"] / official["nav"]
+                if intraday_estimate["estimated_pnl"] is not None and official["nav"] else latest.get("daily_return")
+            ),
+            "mark_to_market_scope": "Portfolio NAV - official operational mark-to-market ledger",
+            "data_freshness_status": data_freshness,
+            "source_snapshot_id": resolved_snapshot_id,
             "cumulative_gross_pnl": official["cumulative_gross_pnl"],
             "cumulative_transaction_costs": official["cumulative_transaction_costs"],
             "cumulative_net_pnl": official["cumulative_net_pnl"],
@@ -774,12 +816,48 @@ def build_operational_snapshot(
             "portfolio_cumulative_cost": official["cumulative_transaction_costs"],
             "reconciliation_residual": trade_total - ledger_total,
         }
+    ordinary_marked = [
+        row for row in strategies
+        if row.get("membership_state") == "executed"
+        and row.get("internal_id") not in {"COMBINED_PORTFOLIO", "WQ_ALPHA_018"}
+    ]
+    combined_marked = next((row for row in strategies if row.get("internal_id") == "COMBINED_PORTFOLIO"), {})
+    ordinary_pnls = [
+        float(row["mark_to_market_daily_pnl"])
+        for row in ordinary_marked
+        if row.get("mark_to_market_daily_pnl") is not None
+    ]
+    combined_expected_pnl = (
+        sum(ordinary_pnls) / len(ordinary_marked)
+        if len(ordinary_pnls) == len(ordinary_marked) and ordinary_marked else None
+    )
+    combined_reported_pnl = combined_marked.get("mark_to_market_daily_pnl")
+    combined_pnl_residual = (
+        combined_reported_pnl - combined_expected_pnl
+        if combined_reported_pnl is not None and combined_expected_pnl is not None else None
+    )
+    mark_to_market_reconciliation_status = (
+        "STALE_DATA" if data_freshness == "STALE"
+        else "RECONCILED" if combined_pnl_residual is not None and abs(combined_pnl_residual) <= 1e-8
+        else "RECONCILIATION_FAILED"
+    )
+    mark_to_market_portfolio_point = {
+        "date": intraday_estimate["market_data_as_of"] or official["latest_official_close_date"],
+        "source_snapshot_id": resolved_snapshot_id,
+        "scope": "Portfolio NAV - official operational mark-to-market ledger",
+        "official_nav": official["nav"],
+        "value": portfolio_summary["mark_to_market_nav"],
+        "mark_to_market_nav": portfolio_summary["mark_to_market_nav"],
+        "mark_to_market_daily_pnl": portfolio_summary["mark_to_market_daily_pnl"],
+        "mark_to_market_daily_return": portfolio_summary["mark_to_market_daily_return"],
+        "data_freshness_status": data_freshness,
+    }
     return {
         "snapshot_version": SNAPSHOT_VERSION,
-        "snapshot_id": snapshot_id or f"ops-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{uuid4().hex[:8]}",
+        "snapshot_id": resolved_snapshot_id,
         "generated_at": generated,
         "refresh_status": refresh_status,
-        "data_freshness": refresh_meta.get("data_freshness") or ("DELAYED" if intraday else "OFFICIAL_CLOSE"),
+        "data_freshness": data_freshness,
         "market_session_status": refresh_meta.get("market_session_status"),
         "market_data_as_of": intraday_estimate["market_data_as_of"],
         "portfolio_valuation_as_of": official["as_of"],
@@ -798,9 +876,13 @@ def build_operational_snapshot(
         "strategy_contribution": [
             {
                 "internal_id": row["internal_id"],
+                "snapshot_id": row.get("snapshot_id"),
                 "official_daily_pnl": row.get("daily_pnl"),
                 "estimated_daily_pnl": row.get("estimated_daily_pnl"),
-                "daily_pnl": row.get("estimated_daily_pnl") if row.get("estimated_daily_pnl") is not None else row.get("daily_pnl"),
+                "daily_pnl": row.get("mark_to_market_daily_pnl"),
+                "strategy_nav": row.get("mark_to_market_nav"),
+                "strategy_daily_return": row.get("mark_to_market_daily_return"),
+                "data_freshness_status": row.get("data_freshness_status"),
             }
             for row in strategies
         ],
@@ -888,6 +970,35 @@ def build_operational_snapshot(
                 official["cumulative_net_pnl"] - strategy_cumulative_pnl
                 if official["cumulative_net_pnl"] is not None else None
             ),
+        },
+        "mark_to_market_ledger": {
+            "scope": "Portfolio NAV - official operational mark-to-market ledger",
+            "points": [
+                {
+                    "date": row.get("official_close_date") or row.get("date"),
+                    "source_snapshot_id": resolved_snapshot_id,
+                    "scope": "Official Daily Ledger",
+                    "value": row.get("ending_nav"),
+                    "daily_pnl": row.get("net_pnl"),
+                    "daily_return": row.get("daily_return"),
+                }
+                for row in portfolio_daily
+            ] + ([mark_to_market_portfolio_point] if intraday_estimate["estimated_nav"] is not None else []),
+        },
+        "mark_to_market_reconciliation": {
+            "status": mark_to_market_reconciliation_status,
+            "tolerance": 1e-8,
+            "snapshot_id": resolved_snapshot_id,
+            "portfolio_snapshot_id": resolved_snapshot_id,
+            "strategy_rows_snapshot_id_match": all(row.get("snapshot_id") == resolved_snapshot_id for row in strategies),
+            "strategy_detail_snapshot_id_match": all(row.get("snapshot_id") == resolved_snapshot_id for row in strategies),
+            "ordinary_strategy_mark_count": len(ordinary_pnls),
+            "ordinary_strategy_expected_count": len(ordinary_marked),
+            "combined_estimated_pnl_from_strategy_marks": combined_expected_pnl,
+            "combined_reported_estimated_pnl": combined_reported_pnl,
+            "combined_pnl_residual": combined_pnl_residual,
+            "portfolio_estimated_pnl_from_holding_marks": intraday_estimate["estimated_pnl"],
+            "data_freshness_status": data_freshness,
         },
         "cost_reconciliation": {
             "trade_row_count": len(trades),
@@ -1002,10 +1113,15 @@ def refresh_operational_snapshot(
                         "latest_price": bar.get("close") if bar else None,
                         "latest_price_source": "Delayed Market Price" if bar else None,
                         "latest_delayed_price_as_of": bar.get("observation_ts_et") if bar else None,
+                        "latest_price_timestamp": bar.get("observation_ts_et") if bar else None,
                         "data_as_of": latest_price_as_of if bar else None,
                         "price_change": price_change,
                         "daily_estimated_pnl": pnl,
                         "estimated_contribution": pnl,
+                        "market_value": (
+                            float(row["simulated_notional"]) + pnl
+                            if pnl is not None else None
+                        ),
                     }
                 )
                 if pnl is not None:
@@ -1057,6 +1173,9 @@ def refresh_operational_snapshot(
             if stale_snapshot:
                 stale_snapshot["refresh_status"] = "STALE"
                 stale_snapshot["data_freshness"] = "STALE"
+                if isinstance(stale_snapshot.get("mark_to_market_reconciliation"), dict):
+                    stale_snapshot["mark_to_market_reconciliation"]["status"] = "STALE_DATA"
+                    stale_snapshot["mark_to_market_reconciliation"]["data_freshness_status"] = "STALE"
                 stale_snapshot["last_failed_refresh"] = failed_at
                 stale_snapshot["refresh_error"] = str(exc)
                 stale_snapshot["alerts"] = list(stale_snapshot.get("alerts") or []) + [

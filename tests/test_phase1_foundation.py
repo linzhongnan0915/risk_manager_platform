@@ -255,16 +255,215 @@ def test_strategy_detail_tabs_are_data_bound_and_gate_incomplete_wq():
     assert "gate-checks" in css
 
 
+def test_strategy_detail_uses_latest_artifact_snapshot_and_dates():
+    app = (ROOT / "dashboard/foundation-app.js").read_text(encoding="utf-8")
+    for marker in (
+        "snapshot_id||state.contract.snapshot_id",
+        "latest_signal_date||s.last_signal",
+        "latest_execution_date||s.last_execution",
+        "latest_metric_date",
+        "data_freshness_status",
+        "strategyMarkPnl",
+        "strategyMarkReturn",
+        "strategyMarkNav",
+        "Mark-to-market NAV",
+        "Mark-to-market Daily P&L",
+    ):
+        assert marker in app
+
+
+def test_operational_nav_chart_scope_label_is_unambiguous():
+    foundation = (ROOT / "dashboard/foundation-app.js").read_text(encoding="utf-8")
+    legacy = (ROOT / "dashboard/app.js").read_text(encoding="utf-8")
+    assert "Portfolio NAV - official operational mark-to-market ledger" in foundation
+    assert "Portfolio NAV - official operational mark-to-market ledger" in legacy
+    assert "mark_to_market_ledger?.points" in foundation
+    assert "drawDateAlignedMetricChart" in legacy
+    assert "dataset.pointDates" in legacy
+
+
+def test_missing_numeric_values_do_not_render_as_zero_but_finite_zero_does():
+    components = (ROOT / "dashboard/foundation-components.js").read_text(encoding="utf-8")
+    app = (ROOT / "dashboard/app.js").read_text(encoding="utf-8")
+    assert 'value == null || !Number.isFinite(Number(value)) ? "Unavailable"' in components
+    assert 'if (value == null || !Number.isFinite(Number(value))) return "N/A";' in app
+    assert "Number.isFinite(Number(value)) ? Number(value).toFixed(digits) : \"N/A\"" in app
+
+
+def test_master_performance_panel_uses_single_date_aligned_dataset():
+    app = (ROOT / "dashboard/foundation-app.js").read_text(encoding="utf-8")
+    for marker in (
+        "function masterPerformanceDataset(c)",
+        "data-master-performance-panel=\"single-date-aligned-dataset\"",
+        "data-dataset-source=\"masterPerformanceDataset\"",
+        "drawCommandChart(canvas,c){const dataset=masterPerformanceDataset(c)",
+        "bindCommandChartTooltip(){const canvas=document.getElementById(\"navChart\")",
+        "const dataset=masterPerformanceDataset(state.contract)",
+    ):
+        assert marker in app
+
+
+def test_master_performance_panel_tracks_each_business_day_or_marks_missing():
+    app = (ROOT / "dashboard/foundation-app.js").read_text(encoding="utf-8")
+    for marker in (
+        "function businessDateRange(start,end)",
+        "isBusinessDay(cursor)",
+        "source_status:status",
+        "\"DATA_MISSING\"",
+        "Business-day axis",
+        "DATA_MISSING trading days",
+    ):
+        assert marker in app
+
+
+def test_master_performance_drawdown_is_date_aligned():
+    app = (ROOT / "dashboard/foundation-app.js").read_text(encoding="utf-8")
+    for marker in (
+        "function computeDrawdown(nav,runningPeak)",
+        "official_drawdown:dd",
+        "running_peak_nav",
+        "ddPts=dataset.map",
+        "r.official_drawdown==null?null",
+    ):
+        assert marker in app
+
+
+def test_missing_trading_day_renders_data_missing_not_silent_skip():
+    app = (ROOT / "dashboard/foundation-app.js").read_text(encoding="utf-8")
+    css = (ROOT / "dashboard/foundation.css").read_text(encoding="utf-8")
+    assert 'r.source_status==="DATA_MISSING"?"DATA_MISSING"' in app
+    assert "ctx.fillText(\"DATA_MISSING\"" in app
+    assert ".daily-record.data_missing" in css
+
+
+def test_intraday_estimate_not_marked_as_official_ledger():
+    app = (ROOT / "dashboard/foundation-app.js").read_text(encoding="utf-8")
+    for marker in (
+        '?"INTRADAY_ESTIMATE"',
+        "Intraday Estimate / Delayed / Not Official Ledger",
+        "r.source_status===\"INTRADAY_ESTIMATE\"",
+        "estimate_as_of",
+    ):
+        assert marker in app or marker.replace("estimate_as_of", "Estimate As Of") in app
+
+
+def test_bottom_daily_tiles_share_chart_dataset():
+    app = (ROOT / "dashboard/foundation-app.js").read_text(encoding="utf-8")
+    assert "records=dataset.map" in app
+    assert "data-portfolio-point" in app
+    assert "openPortfolioPoint=function(index){const dataset=masterPerformanceDataset(state.contract)" in app
+
+
+def test_performance_tooltip_separates_trading_date_asof_and_source_status():
+    app = (ROOT / "dashboard/foundation-app.js").read_text(encoding="utf-8")
+    for marker in (
+        "Trading Date:",
+        "Source Status:",
+        "Official NAV:",
+        "Official Daily P&L:",
+        "Official Daily Return:",
+        "Drawdown:",
+        "Running Peak NAV:",
+        "Official Close As Of:",
+        "Intraday Estimate NAV / P&L:",
+        "Estimate As Of:",
+        "Snapshot ID / Artifact Version:",
+    ):
+        assert marker in app
+
+
+def test_missing_drawdown_not_rendered_as_zero():
+    app = (ROOT / "dashboard/foundation-app.js").read_text(encoding="utf-8")
+    assert 'r.official_drawdown==null?"DATA_MISSING":UI.percent(r.official_drawdown,2)' in app
+    assert 'official_drawdown:dd' in app
+    assert 'computeDrawdown(Number(officialNav),peak)' in app
+
+
+def test_strategy_registry_status_column_uses_primary_lifecycle_labels():
+    app = (ROOT / "dashboard/foundation-app.js").read_text(encoding="utf-8")
+    for marker in (
+        "function strategyPrimaryState(s)",
+        'label:"Active Paper"',
+        'label:"Active Composite"',
+        'label:"APPROVED_PENDING / PRE_OPERATIONAL"',
+        "StatusBadge({label:primary.label",
+        "Primary Status uses strategyPrimaryState",
+    ):
+        assert marker in app
+
+
+def test_strategy_registry_keeps_provenance_as_secondary_not_primary():
+    app = (ROOT / "dashboard/foundation-app.js").read_text(encoding="utf-8")
+    for marker in (
+        "function strategyProvenanceSummary(s)",
+        "Provenance: Pending",
+        "Execution Mode: Paper Only",
+        "Live Fill: No",
+        "Derived from ordinary strategy net returns",
+        "No separate Combined paper fills",
+        "No cost double count",
+        "status-secondary",
+        "title=\"${secondary}\"",
+    ):
+        assert marker in app
+    assert "PAPER PROVENANCE PENDING" not in app
+
+
+def test_strategy_detail_first_screen_includes_reviewer_summary_metrics():
+    app = (ROOT / "dashboard/foundation-app.js").read_text(encoding="utf-8")
+    css = (ROOT / "dashboard/foundation.css").read_text(encoding="utf-8")
+    for marker in (
+        "strategyOverviewSummary(s)",
+        "Overview / Summary",
+        "Strategy ID",
+        "Strategy Name",
+        "Family",
+        "Primary Status",
+        "Data Freshness Status",
+        "Current NAV",
+        "Daily P&L",
+        "Daily Return",
+        "Cumulative Return",
+        "Sharpe",
+        "Volatility",
+        "Max Drawdown",
+        "Current Drawdown",
+        "Turnover",
+        "Cost Drag",
+        "Latest Signal Date",
+        "Latest Execution Date",
+        "Latest Metric Date",
+        "Artifact Version / Snapshot ID",
+    ):
+        assert marker in app
+    assert ".detail-summary-grid" in css
+
+
+def test_strategy_detail_missing_metrics_do_not_render_as_zero():
+    app = (ROOT / "dashboard/foundation-app.js").read_text(encoding="utf-8")
+    for marker in (
+        "function detailMetric(value,format)",
+        'if(value==null||!Number.isFinite(Number(value)))return"N/A"',
+        's.current_drawdown==null?"DATA_MISSING"',
+        's.data_freshness_status||s.data_status||"DATA_MISSING"',
+    ):
+        assert marker in app
+
+
 def test_strategy_library_workflow_page_is_data_bound():
     app = (ROOT / "dashboard/foundation-app.js").read_text(encoding="utf-8")
     css = (ROOT / "dashboard/foundation.css").read_text(encoding="utf-8")
     for marker in (
         "function workflowNodes(c)",
-        "Data Inputs",
-        "Research Artifacts",
-        "Paper Execution",
-        "Holdings Ledger",
-        "Combined Strategy",
+        "Workflow / Methodology",
+        "Inputs",
+        "Data Validation",
+        "Strategy Signals",
+        "Paper Execution / Provenance",
+        "Strategy Monitor",
+        "Combined Composite",
+        "Performance Analytics",
+        "Decision Review",
         "c.wq_admission_gate",
         "prov.trade_record_counts",
         "lifecycleStage(s)",
@@ -275,6 +474,30 @@ def test_strategy_library_workflow_page_is_data_bound():
     ):
         assert marker in app
     assert "workflow-node-grid" in css
+    assert "grid-template-columns:repeat(8,minmax(0,1fr))" in css
+
+
+def test_workflow_methodology_guardrails_are_explicit_and_safe():
+    app = (ROOT / "dashboard/foundation-app.js").read_text(encoding="utf-8")
+    for marker in (
+        "Ordinary strategies are paper/research operational sleeves",
+        "Combined is an Active Composite derived from ordinary strategy net returns",
+        "not separate paper fills",
+        "#000018 is APPROVED_PENDING / PRE_OPERATIONAL",
+        "approved pending, not currently admitted",
+        "Live brokerage fills are disabled / not represented",
+        "Research evidence, operational paper ledgers, analytics, and human decision review remain separated",
+    ):
+        assert marker in app
+    for unsafe in (
+        "live brokerage fills are enabled",
+        "live brokerage fills are represented",
+        "Combined paper fills are separate",
+        "#000018 is currently admitted",
+        "#000018 current status admitted",
+        "Real funded allocation 100%",
+    ):
+        assert unsafe.lower() not in app.lower()
 
 
 def test_page_release_safety_gates_incomplete_pages():
